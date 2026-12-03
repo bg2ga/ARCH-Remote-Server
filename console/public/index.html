@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0B1115">
+  <title>ARCH远程</title>
+  <link rel="icon" href="/favicon.png" type="image/png">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <div id="boot" class="boot-screen" aria-live="polite">
+    <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+    <div class="boot-copy"><strong>ARCH远程</strong><span>正在建立安全会话</span></div>
+  </div>
+
+  <main id="auth" class="auth-shell" hidden>
+    <section class="auth-story" aria-label="产品介绍">
+      <div class="story-top">
+        <div class="brand-lockup"><div class="brand-mark"><span></span><span></span><span></span></div><span>ARCH 安全接入</span></div>
+        <span class="security-pill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-2.9 8.4-7 10-4.1-1.6-7-5.4-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>账号与设备统一保护</span>
+      </div>
+      <div class="story-content">
+        <p class="eyebrow">安全设备接入</p>
+        <h1>一个账号，<br>管理所有设备。</h1>
+        <p class="story-lead">查看设备、AI 对话、远程访问与账号安全。Windows、Android 与 Web 使用同一套账号。</p>
+        <div class="story-grid">
+          <article><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><div><strong>动态设备</strong><span>设备数量不受限制，按实际电脑展示。</span></div></article>
+          <article><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.6-2.9 8.4-7 10-4.1-1.6-7-5.4-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg><div><strong>统一凭据</strong><span>密码只在安全哈希中保存，可随时修改。</span></div></article>
+          <article><svg viewBox="0 0 24 24"><path d="M4 7h16M7 3v4M17 3v4M5 21h14a2 2 0 002-2V7H3v12a2 2 0 002 2z"/><path d="M8 13h3M13 13h3"/></svg><div><strong>操作审计</strong><span>登录、密码和设备变更都有记录。</span></div></article>
+        </div>
+      </div>
+      <footer>ARCH 安全接入服务</footer>
+    </section>
+
+    <section class="auth-panel">
+      <div class="auth-card">
+        <div class="mobile-brand"><div class="brand-mark"><span></span><span></span><span></span></div><strong>ARCH远程</strong></div>
+        <div id="login-view">
+          <p class="eyebrow">欢迎回来</p>
+          <h2>登录控制台</h2>
+          <p class="form-intro">使用 Windows、Android 与 Web 通用的 ARCH 账号。</p>
+          <form id="login-form" class="form-stack" novalidate>
+            <label><span>用户名或邮箱</span><input type="text" name="identity" autocomplete="username" placeholder="请输入账号" required></label>
+            <div class="form-field"><label for="login-password">密码</label><div class="password-wrap"><input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required><button type="button" class="icon-button js-toggle-password" aria-label="显示密码">显示</button></div></div>
+            <p id="login-error" class="form-error" role="alert"></p>
+            <button type="submit" class="button primary wide"><span>安全登录</span><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+          </form>
+          <div class="auth-switch"><span>还没有账号？</span><button type="button" id="show-register" class="text-button">立即注册</button></div>
+        </div>
+        <div id="register-view" hidden>
+          <button type="button" id="show-login" class="back-button"><svg viewBox="0 0 24 24"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>返回登录</button>
+          <p class="eyebrow">创建账号</p>
+          <h2>加入 ARCH远程</h2>
+          <p class="form-intro">注册后可管理自己的设备，或通过配对码添加已授权的电脑。</p>
+          <form id="register-form" class="form-stack" novalidate>
+            <label><span>用户名</span><input type="text" name="username" autocomplete="username" placeholder="3–32 位字母、数字或下划线" required></label>
+            <label><span>邮箱 <small>选填</small></span><input name="email" type="email" autocomplete="email" placeholder="用于找回账号"></label>
+            <div class="form-field"><label for="register-password">密码</label><div class="password-wrap"><input id="register-password" name="password" type="password" autocomplete="new-password" placeholder="至少 8 位" required><button type="button" class="icon-button js-toggle-password" aria-label="显示密码">显示</button></div></div>
+            <p class="field-help">密码至少需要 8 位。</p>
+            <p id="register-error" class="form-error" role="alert"></p>
+            <button type="submit" class="button primary wide"><span>创建账号</span><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+          </form>
+        </div>
+      </div>
+      <p class="auth-legal">登录即表示你同意仅对已授权设备执行操作。所有敏感操作会记录在审计日志中。</p>
+    </section>
+  </main>
+
+  <div id="app" class="app-shell" hidden>
+    <div id="sidebar-scrim" class="sidebar-scrim" hidden aria-hidden="true"></div>
+    <aside id="sidebar" class="sidebar" aria-label="侧栏导航">
+      <div class="sidebar-brand-row"><div class="sidebar-brand"><div class="brand-mark"><span></span><span></span><span></span></div><div><strong>ARCH</strong><span>远程控制台</span></div></div><button type="button" id="sidebar-close" class="icon-button sidebar-close" aria-label="关闭导航"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+      <nav id="main-nav" aria-label="主导航"></nav>
+      <div class="sidebar-bottom">
+        <a class="nav-item" href="/docs.html"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.8 9a2.3 2.3 0 114 1.6c-.8.8-1.8 1.2-1.8 2.9M12 17h.01"/></svg><span>使用帮助</span></a>
+        <button type="button" id="logout-button" class="nav-item"><svg viewBox="0 0 24 24"><path d="M10 17l5-5-5-5M15 12H3"/><path d="M14 3h5a2 2 0 012 2v14a2 2 0 01-2 2h-5"/></svg><span>退出登录</span></button>
+        <div class="account-mini"><div id="account-avatar" class="avatar">A</div><div><strong id="account-name">—</strong><span id="account-role">—</span></div></div>
+      </div>
+    </aside>
+    <div class="app-main">
+      <header class="mobile-header"><div class="sidebar-brand"><div class="brand-mark"><span></span><span></span><span></span></div><div><strong>ARCH</strong><span>远程控制台</span></div></div><button type="button" id="mobile-menu" class="icon-button" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button></header>
+      <section id="view" class="view" tabindex="-1"></section>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

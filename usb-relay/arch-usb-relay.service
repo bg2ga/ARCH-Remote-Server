@@ -1,0 +1,28 @@
+[Unit]
+Description=ARCH USB/IP relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=archusb
+Group=archusb
+WorkingDirectory=/srv/arch-remote/usb-relay
+ExecStart=/srv/arch-remote/usb-relay/venv/bin/python /srv/arch-remote/usb-relay/relay_server.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/arch-usb
+RuntimeDirectory=arch-usb
+RuntimeDirectoryMode=0755
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

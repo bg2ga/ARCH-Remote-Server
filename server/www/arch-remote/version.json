@@ -1,0 +1,8 @@
+{
+  "versionName": "1.0.0",
+  "apkUrl": "http://192.168.7.96:8088/arch-remote/downloads/ARCH-Remote-1.0.0-20261101.apk",
+  "sha256": "33796a616853eeac1b0274d0cc549b4ab9d7085a2f3a666560e2398ef24bc831",
+  "notes": "首个内测版：ARCH远程统一入口，支持 Codex 对话、RustDesk Web 桌面、主备主机切换、WireGuard 内网访问和在线更新校验。",
+  "versionCode": 1,
+  "size": 107871
+}

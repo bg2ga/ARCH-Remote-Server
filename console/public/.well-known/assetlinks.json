@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "cn.arch.remote",
+      "sha256_cert_fingerprints": [
+        "88:92:1C:50:99:EE:04:A6:55:8D:13:9C:AA:EC:95:52:98:29:AF:2F:1F:2E:F7:4C:A9:EE:76:AB:22:93:20:27"
+      ]
+    }
+  }
+]

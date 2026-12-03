@@ -1,0 +1,8 @@
+{
+  "url": "http://192.168.7.96:8088/arch-remote/downloads/ARCH-Remote-Windows-Setup-1.0.0.exe",
+  "versionCode": 1,
+  "size": 38555500,
+  "sha256": "8e01ab3c6af5cca38cb1fcaa3b2cd0ee7661ac1d6b3ba22375921283a6438e25",
+  "notes": "ARCH远程 Windows 一键安装包：RustDesk 远程桌面、Open Codex UI、中文界面层、修改 Codex 密码入口和安全访问信息。",
+  "versionName": "1.0.0"
+}

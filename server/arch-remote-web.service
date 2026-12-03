@@ -1,0 +1,17 @@
+[Unit]
+Description=ARCH Remote static update and portal server
+After=network.target
+
+[Service]
+Type=simple
+User=by2aa
+Group=by2aa
+WorkingDirectory=/opt/arch-remote/www
+ExecStart=/usr/bin/python3 -m http.server 8088 --bind 0.0.0.0 --directory /opt/arch-remote/www
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/opt/arch-remote/www

@@ -1,0 +1,171 @@
+html.arch-remote-mode,
+html.arch-remote-mode body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden !important;
+    background: #000 !important;
+}
+
+html.arch-remote-mode #masthead,
+html.arch-remote-mode #topbar,
+html.arch-remote-mode #footer,
+html.arch-remote-mode #page_leftbar,
+html.arch-remote-mode #p11title,
+html.arch-remote-mode #deskarea1,
+html.arch-remote-mode #deskarea4,
+html.arch-remote-mode #DeskTools {
+    display: none !important;
+}
+
+html.arch-remote-mode.arch-tools-open #DeskTools {
+    display: block !important;
+}
+
+html.arch-remote-mode #p13 {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #0b1115 !important;
+}
+
+html.arch-remote-mode #p13 .areaHead,
+html.arch-remote-mode #p13 .areaFoot {
+    display: none !important;
+}
+
+html.arch-remote-mode #p13 .p13filetable {
+    height: calc(100vh - 12px) !important;
+}
+
+html.arch-remote-mode #p11 {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #000 !important;
+}
+
+html.arch-remote-mode #deskarea0 {
+    max-height: none !important;
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+}
+
+html.arch-remote-mode #deskarea3x {
+    max-height: none !important;
+    min-height: 100% !important;
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    overflow: auto !important;
+    overscroll-behavior: none !important;
+    -webkit-overflow-scrolling: touch !important;
+    scrollbar-width: none !important;
+    touch-action: none !important;
+    background: #000 !important;
+}
+html.arch-remote-mode #deskarea3x::-webkit-scrollbar {
+    width: 0 !important;
+    height: 0 !important;
+    display: none !important;
+}
+
+html.arch-remote-mode #DeskParent,
+html.arch-remote-mode #DeskFocus {
+    background: #000 !important;
+}
+
+html.arch-remote-mode #DeskParent {
+    position: relative !important;
+    display: block !important;
+    touch-action: none !important;
+    width: var(--native-desk-w, 100%) !important;
+    height: var(--native-desk-h, 100%) !important;
+    min-width: var(--native-desk-w, 100%) !important;
+    min-height: var(--native-desk-h, 100%) !important;
+}
+
+html.arch-remote-mode #Desk {
+    display: block !important;
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+}
+
+html.arch-remote-mode #deskarea4 {
+    display: none !important;
+}
+
+html.arch-remote-mode #arch-remote-status {
+    position: fixed;
+    inset: 0;
+    z-index: 20000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 32px;
+    color: #eaf2f4;
+    text-align: center;
+    background: rgba(7, 12, 16, 0.96);
+    font-family: system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+}
+
+html.arch-remote-mode #arch-remote-status .arch-spinner {
+    width: 28px;
+    height: 28px;
+    margin-bottom: 18px;
+    border: 3px solid rgba(45, 212, 191, 0.25);
+    border-top-color: #2dd4bf;
+    border-radius: 50%;
+    animation: arch-spin 0.9s linear infinite;
+}
+
+html.arch-remote-mode #arch-remote-status.arch-error .arch-spinner {
+    display: none;
+}
+
+html.arch-remote-mode #arch-remote-status .arch-title {
+    font-size: 17px;
+    font-weight: 600;
+}
+
+html.arch-remote-mode #arch-remote-status .arch-detail {
+    max-width: 340px;
+    margin-top: 8px;
+    color: #a6b8be;
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+html.arch-remote-mode #arch-remote-status.arch-error .arch-title {
+    color: #ff7373;
+}
+
+@keyframes arch-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (max-height: 520px) {
+    html.arch-remote-mode #deskarea0 {
+        bottom: 0 !important;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html.arch-remote-mode #arch-remote-status .arch-spinner {
+        animation: none;
+    }
+}

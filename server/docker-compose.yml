@@ -1,0 +1,19 @@
+services:
+  arch-rustdesk:
+    image: lejianwen/rustdesk-server-s6:latest
+    container_name: arch-rustdesk
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      RELAY: "192.168.7.96:21117"
+      ENCRYPTED_ONLY: "1"
+      MUST_LOGIN: "N"
+      TZ: "Asia/Shanghai"
+      RUSTDESK_API_RUSTDESK_ID_SERVER: "192.168.7.96:21116"
+      RUSTDESK_API_RUSTDESK_RELAY_SERVER: "192.168.7.96:21117"
+      RUSTDESK_API_RUSTDESK_API_SERVER: "http://192.168.7.96:21114"
+      RUSTDESK_API_KEY_FILE: "/data/id_ed25519.pub"
+      RUSTDESK_API_JWT_KEY: "${ARCH_RUSTDESK_JWT_KEY}"
+    volumes:
+      - /opt/arch-remote/data/server:/data
+      - /opt/arch-remote/data/api:/app/data

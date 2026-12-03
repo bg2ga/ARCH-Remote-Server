@@ -1,0 +1,16 @@
+**/node_modules/
+**/__pycache__/
+**/data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.pid
+console/local-test.pid
+.env
+*.pem
+*.key
+*.pfx
+*.p12
+server/www/*/downloads/*.apk
+server/www/*/downloads/*.exe

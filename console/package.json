@@ -1,0 +1,19 @@
+{
+  "name": "arch-remote-console",
+  "version": "2.4.69",
+  "private": true,
+  "description": "ARCH远程 account, device, pairing and security console",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "dependencies": {
+    "livekit-client": "2.15.6",
+    "qrcode": "1.5.4"
+  }
+}
