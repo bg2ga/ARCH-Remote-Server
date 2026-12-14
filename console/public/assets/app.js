@@ -8,7 +8,6 @@ const attr = (value) => esc(value).replace(/`/g, '&#96;');
 const ICONS = {
   overview:'<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
   devices:'<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
-  chat:'<svg viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 01-9 8.4 9 9 0 01-3.3-.6L3 21l1.7-5.1A8.4 8.4 0 1121 11.5z"/><path d="M8 11h8M8 14h5"/></svg>',
   users:'<svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>',
   audit:'<svg viewBox="0 0 24 24"><path d="M9 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2h-4"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M8 12h8M8 16h5"/></svg>',
   settings:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 00-1.88-.34 1.7 1.7 0 00-1.03 1.56V21h-4v-.09A1.7 1.7 0 009 19.37a1.7 1.7 0 00-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 004.63 15a1.7 1.7 0 00-1.56-1.03H3v-4h.09A1.7 1.7 0 004.63 9a1.7 1.7 0 00-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 009 4.63a1.7 1.7 0 001.03-1.56V3h4v.09A1.7 1.7 0 0015 4.63a1.7 1.7 0 001.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0019.37 9a1.7 1.7 0 001.56 1.03H21v4h-.09A1.7 1.7 0 0019.4 15z"/></svg>',
@@ -78,7 +77,6 @@ function renderNav() {
   const items = [
     ['overview', '概览', ICONS.overview],
     ['devices', '设备', ICONS.devices],
-    ['chats', '会话', ICONS.chat],
     ['account', '账号安全', ICONS.account]
   ];
   const navButton = ([id, label, icon]) => `<button type="button" class="nav-item ${state.view === id ? 'active' : ''}" data-nav="${id}" ${state.view === id ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></button>`;
@@ -104,7 +102,6 @@ async function navigate(view) {
   try {
     if (view === 'overview') await renderOverview();
     else if (view === 'devices') await renderDevices();
-    else if (view === 'chats') await renderChats();
     else if (view === 'account') await renderAccount();
     else if (view === 'users') await renderUsers();
     else if (view === 'audit') await renderAudit();
@@ -206,7 +203,7 @@ function deviceCard(d) {
   return `<article class="device-card" data-device="${attr(d.id)}"><div class="device-top"><div class="device-icon">${d.os?.toLowerCase().includes('android') ? ICONS.phone : ICONS.monitor}</div><div class="device-identity"><strong class="device-name">${esc(d.name || '未命名设备')}</strong><div class="device-meta">${esc(d.hostname || '主机名待上报')} · ${esc(d.os || '系统待上报')}</div></div><span class="status ${attr(d.status)}">${statusLabel(d.status)}</span></div><div class="device-stats"><div class="device-stat"><span>延迟</span><strong>${latency(d.latencyMs)}</strong></div><div class="device-stat"><span>上行</span><strong>${speed(d.uploadKbps)}</strong></div><div class="device-stat"><span>下行</span><strong>${speed(d.downloadKbps)}</strong></div></div><div class="device-actions"><div class="capabilities">${(d.capabilities || []).slice(0, 3).map(c => `<span class="capability">${esc(capabilityLabel(c))}</span>`).join('')}</div><button type="button" class="card-link" data-device="${attr(d.id)}">管理设备</button></div></article>`;
 }
 function capabilityLabel(c) {
-  return { desktop: '桌面', chat: '对话', files: '文件', audio: '声音', terminal: '终端', pairing: '配对' }[c] || '其他能力';
+  return { desktop: '桌面', files: '文件', audio: '声音', terminal: '终端', pairing: '配对' }[c] || '其他能力';
 }
 async function renderAccount() {
   const sessionData = await api('/api/me/sessions');
@@ -250,82 +247,6 @@ function userTable(users, query = '') {
 }
 function userTableRow(u) {
   return `<tr><td><div class="cell-main">${esc(u.username)}</div><div class="cell-sub">${esc(u.email || '未填写邮箱')}</div></td><td><span class="badge ${u.role === 'admin' ? 'admin' : ''}">${u.role === 'admin' ? '管理员' : '用户'}</span></td><td><span class="badge ${u.status === 'disabled' ? 'disabled' : ''}">${u.status === 'active' ? '正常' : '已禁用'}</span></td><td>${formatTime(u.createdAt)}</td><td><div class="table-actions"><button type="button" class="button secondary small" data-reset-user="${attr(u.id)}" data-username="${attr(u.username)}">重置密码</button><button type="button" class="button secondary small" data-toggle-user="${attr(u.id)}" data-status="${attr(u.status)}" data-role="${attr(u.role)}">${u.status === 'active' ? '禁用' : '启用'}</button><button type="button" class="button secondary small" data-toggle-role="${attr(u.id)}" data-status="${attr(u.status)}" data-role="${attr(u.role)}">${u.role === 'admin' ? '设为用户' : '设为管理员'}</button></div></td></tr>`;
-}
-async function renderChats() {
-  $('#view').innerHTML = `<div class="page-head"><div><h1 class="page-title">AI 对话</h1><p class="page-subtitle">查看与授权设备的 AI 工作台对话记录。</p></div></div><div id="chat-results">${loadingState('正在读取 AI 对话…')}</div>`;
-  bindDynamic();
-  const results = $('#chat-results');
-  try {
-    const data = await api('/api/chat/threads');
-    const sessions = Array.isArray(data?.sessions) ? data.sessions : Array.isArray(data?.threads) ? data.threads : [];
-    if (!results) return;
-    results.innerHTML = sessions.length ? `<div class="chat-list">${sessions.map(chatSessionRow).join('')}</div>` : emptyState('还没有 AI 对话', '从设备详情开始对话后，会话会显示在这里。', '查看设备', 'go-devices', ICONS.chat);
-  } catch (err) {
-    if (!results) return;
-    if (err.status === 404) {
-      results.innerHTML = `<div class="state-panel"><div class="empty-icon">${ICONS.chat}</div><h3>会话服务正在接入</h3><p>设备与远程访问已经可用；服务端会话接口接入后，这里会显示对话记录。</p><div class="state-actions"><button type="button" class="button secondary" data-nav="devices">查看设备</button><button type="button" class="button primary" data-action="retry-chats">重新检查</button></div></div>`;
-      return;
-    }
-    results.innerHTML = errorState('会话暂时无法加载', err.message, '重新加载', 'retry-chats', ICONS.chat);
-  }
-}
-function chatSessionRow(s) {
-  const title = s.title || s.name || '未命名会话';
-  const device = typeof s.device === 'string' ? s.device : (s.device?.name || s.deviceName || '未绑定设备');
-  const preview = s.preview || s.lastMessage || '暂无消息';
-  const time = s.updatedAt || s.lastMessageAt || s.createdAt;
-  const unread = Number(s.unreadCount || 0);
-  return `<button type="button" class="chat-item" data-chat="${attr(s.id || '')}"><div class="chat-icon">${ICONS.chat}</div><div class="chat-info"><strong>${esc(title)}</strong><span>${esc(device)} · ${time ? relativeTime(time) : '暂无消息'}</span><p>${esc(preview)}</p></div>${unread > 0 ? `<span class="badge">${unread > 99 ? '99+' : unread}</span>` : ''}</button>`;
-}
-
-async function openWebChat(threadId) {
-  if (!threadId) return;
-  if (chatPollTimer) { clearInterval(chatPollTimer); chatPollTimer = null; }
-  activeWebChat = threadId;
-  const data = await api('/api/chat/threads/' + encodeURIComponent(threadId) + '?after=0');
-  const thread = data.thread || {};
-  let after = Number(data.nextAfter || 0);
-  $('#view').innerHTML = '<div class="page-head"><div><h1 class="page-title">' + esc(thread.title || 'AI 对话') + '</h1><p class="page-subtitle">' + esc(thread.deviceName || '授权设备') + ' · 消息只通过安全连接传输</p></div><div class="page-actions"><button type="button" class="button secondary" data-nav="chats">返回会话</button></div></div><section class="panel"><div class="panel-body"><div id="web-chat-messages" class="web-chat-messages"></div><form id="web-chat-form" class="web-chat-compose"><textarea id="web-chat-input" maxlength="20000" rows="2" placeholder="输入消息"></textarea><button type="submit" class="button primary">发送</button></form><p id="web-chat-status" class="field-help" role="status"></p></div></section>';
-  appendWebChatEvents(data.events || []);
-  bindWebChatForm(threadId);
-  chatPollTimer = setInterval(async () => {
-    if (!activeWebChat || !$('#web-chat-messages')) return;
-    try {
-      const next = await api('/api/chat/threads/' + encodeURIComponent(threadId) + '?after=' + encodeURIComponent(after));
-      appendWebChatEvents(next.events || []);
-      after = Math.max(after, Number(next.nextAfter || 0), ...(next.events || []).map(x => Number(x.seq || 0)));
-    } catch (err) {
-      const status = $('#web-chat-status'); if (status) status.textContent = err.message;
-    }
-  }, 1200);
-}
-function appendWebChatEvents(events) {
-  const box = $('#web-chat-messages'); if (!box || !events.length) return;
-  const scroller = box.parentElement.parentElement;
-  const stick = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 40;
-  for (const event of events) {
-    const role = event.role === 'user' ? 'user' : event.role === 'assistant' ? 'assistant' : 'system';
-    const meta = event.metadata && typeof event.metadata === 'object' ? event.metadata : {};
-    let body = esc(event.content || '');
-    if (event.kind === 'approval_delta') {
-      body += '<div class="web-chat-meta">命令：' + esc(meta.command || '未提供') + ' · 目录：' + esc(meta.cwd || '未提供') + ' · 风险：' + esc(meta.risk || '需要确认') + '</div><div class="web-chat-actions"><button class="button secondary small" data-web-approval="' + attr(activeWebChat) + '" data-chat-seq="' + attr(event.seq) + '" data-decision="deny">拒绝</button><button class="button primary small" data-web-approval="' + attr(activeWebChat) + '" data-chat-seq="' + attr(event.seq) + '" data-decision="allow">允许</button></div>';
-    }
-    box.insertAdjacentHTML('beforeend', '<div class="web-chat-message ' + role + '"><div class="web-chat-role">' + (role === 'user' ? '你' : role === 'assistant' ? 'ARCH' : '状态') + '</div><div class="web-chat-text">' + body + '</div></div>');
-  }
-  if (stick) scroller.scrollTop = scroller.scrollHeight;
-}
-function bindWebChatForm(threadId) {
-  const form = $('#web-chat-form'); if (!form) return;
-  form.addEventListener('submit', async e => {
-    e.preventDefault(); const input = $('#web-chat-input'); const text = input ? input.value.trim() : '';
-    if (!text) return; const status = $('#web-chat-status'); if (status) status.textContent = '正在发送…';
-    try { await api('/api/chat/threads/' + encodeURIComponent(threadId) + '/messages', { method: 'POST', body: JSON.stringify({ text }) }); input.value = ''; if (status) status.textContent = ''; }
-    catch (err) { if (status) status.textContent = err.message; }
-  });
-}
-async function decideWebApproval(threadId, eventSeq, allow) {
-  await api('/api/chat/threads/' + encodeURIComponent(threadId) + '/approval', { method: 'POST', body: JSON.stringify({ eventSeq, decision: allow ? 'allow' : 'deny' }) });
-  toast(allow ? '已允许' : '已拒绝');
 }
 async function renderAudit() {
   const data = await api('/api/admin/audit');
@@ -402,10 +323,8 @@ function bindDynamic(){if(dynamicBound)return;dynamicBound=true;
 document.addEventListener('click',async e=>{
   const nav=e.target.closest('[data-nav]');if(nav){e.preventDefault();navigate(nav.dataset.nav);return}
   const dev=e.target.closest('[data-device]');if(dev){e.preventDefault();showDevice(dev.dataset.device);return}
-  const chat=e.target.closest('[data-chat]');if(chat){e.preventDefault();openWebChat(chat.dataset.chat).catch(err=>toast(err.message,'error'));return}
-  const approval=e.target.closest('[data-web-approval]');if(approval){e.preventDefault();decideWebApproval(approval.dataset.webApproval,Number(approval.dataset.chatSeq),approval.dataset.decision==='allow').catch(err=>toast(err.message,'error'));return}
   const action=e.target.closest('[data-action]')?.dataset.action;
-  if(action){e.preventDefault();if(action==='close-modal')closeModal();else if(action==='add-device')showAddDevice();else if(action==='refresh-view')navigate(state.view);else if(action==='refresh-devices')loadDeviceResults($('#device-search')?.value.trim()||'');else if(action==='retry-device-results')loadDeviceResults($('#device-search')?.value.trim()||'');else if(action==='retry-user-results')loadUserResults($('#user-search')?.value.trim()||'');else if(action==='retry-chats')renderChats();else if(action==='retry-pairing')showPairing(e.target.closest('[data-action]')?.dataset.device||'');else if(action==='go-devices')navigate('devices');else if(action==='retry-view')navigate(state.view);return}
+  if(action){e.preventDefault();if(action==='close-modal')closeModal();else if(action==='add-device')showAddDevice();else if(action==='refresh-view')navigate(state.view);else if(action==='refresh-devices')loadDeviceResults($('#device-search')?.value.trim()||'');else if(action==='retry-device-results')loadDeviceResults($('#device-search')?.value.trim()||'');else if(action==='retry-user-results')loadUserResults($('#user-search')?.value.trim()||'');else if(action==='retry-pairing')showPairing(e.target.closest('[data-action]')?.dataset.device||'');else if(action==='go-devices')navigate('devices');else if(action==='retry-view')navigate(state.view);return}
   const copy=e.target.closest('[data-copy]');if(copy){e.preventDefault();await copyText(copy.dataset.copy);return}
   const revoke=e.target.closest('[data-revoke-session]');if(revoke){e.preventDefault();try{await api(`/api/me/sessions/${encodeURIComponent(revoke.dataset.revokeSession)}`,{method:'DELETE'});toast('会话已退出');refreshCurrent();}catch(err){toast(err.message,'error')}return}
   const pair=e.target.closest('[data-pair-device]');if(pair){e.preventDefault();await showPairing(pair.dataset.pairDevice);return}

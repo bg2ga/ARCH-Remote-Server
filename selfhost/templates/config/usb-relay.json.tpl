@@ -5,5 +5,6 @@
   "local_usbip_port": 3240,
   "cert_file": "__INSTALL_DIR__/usb-relay/certs/server.crt",
   "key_file": "__INSTALL_DIR__/usb-relay/certs/server.key",
-  "ticket_secret": "__USB_TICKET_SECRET__"
+  "ticket_secret": "__USB_TICKET_SECRET__",
+  "revocation_file": "/var/lib/arch-usb/revocations.json"
 }

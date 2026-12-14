@@ -436,24 +436,50 @@
     window.archRemoteEscape = function () {
         try { if (typeof sendDeskEsc === 'function') sendDeskEsc(); } catch (e) { }
     };
+    function currentViewportFocus() {
+        var sc = q('deskarea3x');
+        var desk = q('Desk');
+        var metrics = zoomMetrics();
+        var viewport = viewportMetrics();
+        var scRect = sc ? sc.getBoundingClientRect() : null;
+        var deskRect = desk ? desk.getBoundingClientRect() : null;
+        var focusX = 0.5;
+        var focusY = 0.5;
+        if (scRect && deskRect && deskRect.width > 0 && deskRect.height > 0) {
+            var screenCenterX = scRect.left + scRect.width / 2;
+            var screenCenterY = scRect.top + scRect.height / 2;
+            focusX = (screenCenterX - deskRect.left) / deskRect.width;
+            focusY = (screenCenterY - deskRect.top) / deskRect.height;
+        } else if (sc && metrics.currentW > 0 && metrics.currentH > 0) {
+            focusX = (sc.scrollLeft + viewport.width / 2) / metrics.currentW;
+            focusY = (sc.scrollTop + viewport.height / 2) / metrics.currentH;
+        }
+        return {
+            x: Math.max(0, Math.min(1, focusX)),
+            y: Math.max(0, Math.min(1, focusY)),
+            screenX: viewport.width / 2,
+            screenY: viewport.height / 2
+        };
+    }
     window.archRemoteZoomIn = function () {
         ensureNativeZoom();
         viewportFitMode = "manual";
         var metrics = zoomMetrics();
-        applyZoomWidth(metrics.currentW * 1.25);
+        var focus = currentViewportFocus();
+        applyZoomWidth(metrics.currentW * 1.25, focus.x, focus.y, focus.screenX, focus.screenY);
     };
     window.archRemoteZoomOut = function () {
         ensureNativeZoom();
         var metrics = zoomMetrics();
         var viewport = viewportMetrics();
         var fitW = metrics.baseW * Math.min(viewport.width / metrics.baseW, viewport.height / metrics.baseH);
-        // 从“铺满”开始第一次缩小时直接进入完整桌面视图，避免用户连续点很多次。
         if (viewportFitMode === 'cover' || metrics.currentW <= fitW * 1.02) {
             fitDesktopZoom();
             return;
         }
         viewportFitMode = 'manual';
-        applyZoomWidth(metrics.currentW / 1.25);
+        var focus = currentViewportFocus();
+        applyZoomWidth(metrics.currentW / 1.25, focus.x, focus.y, focus.screenX, focus.screenY);
     };
     window.archRemoteZoomFit = function () {
         ensureNativeZoom();

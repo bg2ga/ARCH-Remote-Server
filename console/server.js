@@ -8,6 +8,7 @@ const { DatabaseSync } = require('node:sqlite');
 const QRCode = require('qrcode');
 const mesh = require('./meshcentral');
 const { readSecret } = require('./secrets');
+const { removeLegacyChatSchema } = require('./legacy-chat-migration');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -30,7 +31,7 @@ const REMOTE_ORIGIN = (process.env.ARCH_REMOTE_ORIGIN || 'https://rd.mlcia.cn:94
 const REMOTE_HOST = new URL(REMOTE_ORIGIN).host.toLowerCase();
 const SESSION_EMAIL_DOMAIN = String(process.env.ARCH_SESSION_EMAIL_DOMAIN || new URL(PUBLIC_ORIGIN).hostname).trim().toLowerCase();
 if (!/^[a-z0-9.-]+$/.test(SESSION_EMAIL_DOMAIN)) throw new Error('ARCH_SESSION_EMAIL_DOMAIN is invalid');
-const REMOTE_SESSION_MINUTES = Math.max(5, Math.min(60, Number(process.env.ARCH_REMOTE_SESSION_MINUTES || 30)));
+const REMOTE_SESSION_MINUTES = Math.max(5, Math.min(480, Number(process.env.ARCH_REMOTE_SESSION_MINUTES || 120)));
 const REMOTE_HANDOFF_SECONDS = 60;
 const SECRET_KEY = Buffer.from(readSecret('ARCH_SECRET_KEY'), 'base64');
 if (SECRET_KEY.length !== 32) throw new Error('ARCH_SECRET_KEY must be 32 bytes base64');
@@ -42,7 +43,7 @@ const USB_RELAY_URL = String(process.env.ARCH_USB_RELAY_URL || 'wss://mlcia.cn:3
 const USB_PRESENCE_FILE = String(process.env.ARCH_USB_PRESENCE_FILE || '/run/arch-usb/presence.json');
 const USB_RELAY_ADMIN_URL = String(process.env.ARCH_USB_RELAY_ADMIN_URL || 'http://127.0.0.1:3242').replace(/\/$/, '');
 const USB_TICKET_SECRET = String(readSecret('ARCH_USB_TICKET_SECRET'));
-const USB_TICKET_MINUTES = Math.max(10, Math.min(10080, Number(process.env.ARCH_USB_CONTROLLER_TICKET_MINUTES || 10080)));
+const USB_TICKET_MINUTES = Math.max(10, Math.min(1440, Number(process.env.ARCH_USB_CONTROLLER_TICKET_MINUTES || 720)));
 const USB_HOST_TICKET_MINUTES = Math.max(10, Math.min(1440, Number(process.env.ARCH_USB_HOST_TICKET_MINUTES || 1440)));
 
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
@@ -155,139 +156,10 @@ if (!deviceColumns.includes('mesh_group_id')) db.exec('ALTER TABLE devices ADD C
 if (!deviceColumns.includes('mesh_node_id')) db.exec('ALTER TABLE devices ADD COLUMN mesh_node_id TEXT');
 if (!deviceColumns.includes('mesh_enrolled_at')) db.exec('ALTER TABLE devices ADD COLUMN mesh_enrolled_at TEXT');
 
-function migrateChatSchema() {
-  db.exec(`
-  CREATE TABLE IF NOT EXISTS chat_threads (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-    title TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS chat_events (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    thread_id TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
-    role TEXT NOT NULL CHECK(role IN ('user','assistant','system')),
-    kind TEXT NOT NULL CHECK(kind IN ('message','status','approval_delta','delta','error')),
-    content TEXT NOT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS chat_approval_decisions (
-    id TEXT PRIMARY KEY,
-    event_seq INTEGER NOT NULL REFERENCES chat_events(seq) ON DELETE CASCADE,
-    thread_id TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
-    decision TEXT NOT NULL CHECK(decision IN ('allow','deny')),
-    reason TEXT,
-    created_at TEXT NOT NULL,
-    agent_ack_at TEXT
-  );
-  CREATE INDEX IF NOT EXISTS idx_chat_threads_user_updated ON chat_threads(user_id, updated_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_chat_threads_device_updated ON chat_threads(device_id, updated_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_chat_threads_user_device_updated ON chat_threads(user_id, device_id, updated_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_chat_events_thread_seq ON chat_events(thread_id, seq);
-  CREATE INDEX IF NOT EXISTS idx_chat_events_thread_role_kind_seq ON chat_events(thread_id, role, kind, seq);
-  CREATE INDEX IF NOT EXISTS idx_chat_events_role_kind_seq ON chat_events(role, kind, seq);
-  CREATE INDEX IF NOT EXISTS idx_chat_decisions_thread_created ON chat_approval_decisions(thread_id, created_at DESC);
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_decisions_event_unique ON chat_approval_decisions(thread_id, event_seq);
-  `);
+const legacyChatMigration = removeLegacyChatSchema(db, DATA_DIR);
+if (legacyChatMigration.migrated) {
+  console.log(`[migration] 已备份并移除旧 AI 对话数据表 ${legacyChatMigration.tables.length} 张：${path.basename(legacyChatMigration.backupPath)}`);
 }
-migrateChatSchema();
-
-function migrateCodexWorkspaceSchema() {
-  const threadColumns = db.prepare('PRAGMA table_info(chat_threads)').all().map((row) => row.name);
-  for (const [name, definition] of [
-    ['codex_thread_id', 'TEXT'],
-    ['project_id', 'TEXT'],
-    ['project_name', 'TEXT'],
-    ['cwd', 'TEXT'],
-    ['preview', 'TEXT'],
-    ['source_updated_at', 'TEXT'],
-    ['is_codex', 'INTEGER NOT NULL DEFAULT 0'],
-    ['archived', 'INTEGER NOT NULL DEFAULT 0'],
-    ['provider', "TEXT NOT NULL DEFAULT 'codex'"]
-  ]) {
-    if (!threadColumns.includes(name)) db.exec(`ALTER TABLE chat_threads ADD COLUMN ${name} ${definition}`);
-  }
-  const eventColumns = db.prepare('PRAGMA table_info(chat_events)').all().map((row) => row.name);
-  if (!eventColumns.includes('source_key')) db.exec('ALTER TABLE chat_events ADD COLUMN source_key TEXT');
-  if (!eventColumns.includes('agent_ack_at')) db.exec('ALTER TABLE chat_events ADD COLUMN agent_ack_at TEXT');
-  const decisionColumns = db.prepare('PRAGMA table_info(chat_approval_decisions)').all().map((row) => row.name);
-  if (!decisionColumns.includes('agent_ack_at')) db.exec('ALTER TABLE chat_approval_decisions ADD COLUMN agent_ack_at TEXT');
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS codex_projects (
-      id TEXT NOT NULL,
-      device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      roots_json TEXT NOT NULL DEFAULT '[]',
-      position INTEGER NOT NULL DEFAULT 0,
-      source_updated_at TEXT,
-      synced_at TEXT NOT NULL,
-      PRIMARY KEY(id, device_id)
-    );
-    CREATE TABLE IF NOT EXISTS codex_thread_actions (
-      id TEXT PRIMARY KEY,
-      device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-      thread_id TEXT NOT NULL,
-      codex_thread_id TEXT NOT NULL,
-      action TEXT NOT NULL CHECK(action IN ('archive','unarchive','delete')),
-      created_at TEXT NOT NULL,
-      completed_at TEXT,
-      error_code TEXT,
-      claim_token TEXT,
-      claimed_until TEXT
-    );
-    CREATE TABLE IF NOT EXISTS codex_thread_initializations (
-      id TEXT PRIMARY KEY,
-      device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-      thread_id TEXT NOT NULL,
-      project_id TEXT,
-      cwd TEXT,
-      title TEXT,
-      requested_at TEXT NOT NULL,
-      completed_at TEXT,
-      error_code TEXT,
-      claim_token TEXT,
-      claimed_until TEXT
-    );
-    CREATE TABLE IF NOT EXISTS codex_history_requests (
-      id TEXT PRIMARY KEY,
-      device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-      thread_id TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
-      codex_thread_id TEXT NOT NULL,
-      requested_at TEXT NOT NULL,
-      completed_at TEXT,
-      error_code TEXT
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_threads_device_codex
-      ON chat_threads(device_id, codex_thread_id) WHERE codex_thread_id IS NOT NULL;
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_events_source_key
-      ON chat_events(thread_id, source_key) WHERE source_key IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_codex_projects_device ON codex_projects(device_id, position);
-    CREATE INDEX IF NOT EXISTS idx_codex_history_pending ON codex_history_requests(device_id, completed_at, requested_at);
-    CREATE INDEX IF NOT EXISTS idx_codex_thread_actions_pending ON codex_thread_actions(device_id, completed_at, created_at);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_codex_thread_actions_one_pending
-      ON codex_thread_actions(device_id, thread_id) WHERE completed_at IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_codex_thread_init_pending
-      ON codex_thread_initializations(device_id, completed_at, requested_at);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_codex_thread_init_one_pending
-      ON codex_thread_initializations(device_id, thread_id) WHERE completed_at IS NULL;
-    CREATE TRIGGER IF NOT EXISTS trg_codex_thread_init_cleanup
-      AFTER DELETE ON chat_threads
-      BEGIN
-        DELETE FROM codex_thread_initializations WHERE thread_id=OLD.id;
-      END;
-  `);
-  const initColumns = db.prepare('PRAGMA table_info(codex_thread_initializations)').all().map((row) => row.name);
-  if (!initColumns.includes('title')) db.exec('ALTER TABLE codex_thread_initializations ADD COLUMN title TEXT');
-  if (!initColumns.includes('claim_token')) db.exec('ALTER TABLE codex_thread_initializations ADD COLUMN claim_token TEXT');
-  if (!initColumns.includes('claimed_until')) db.exec('ALTER TABLE codex_thread_initializations ADD COLUMN claimed_until TEXT');
-  const actionColumns = db.prepare('PRAGMA table_info(codex_thread_actions)').all().map((row) => row.name);
-  if (!actionColumns.includes('claim_token')) db.exec('ALTER TABLE codex_thread_actions ADD COLUMN claim_token TEXT');
-  if (!actionColumns.includes('claimed_until')) db.exec('ALTER TABLE codex_thread_actions ADD COLUMN claimed_until TEXT');
-}
-migrateCodexWorkspaceSchema();
 
 const now = () => new Date().toISOString();
 const uid = (prefix) => `${prefix}_${crypto.randomBytes(12).toString('hex')}`;
@@ -459,7 +331,7 @@ function publicUser(user) {
 }
 function publicDevice(d) {
   const stale = d.status === 'online' && (!d.last_seen || Date.now() - new Date(d.last_seen).getTime() > 90000);
-  return { id: d.id, name: d.name, hostname: d.hostname, os: d.os, appVersion: d.app_version, status: stale ? 'offline' : d.status, lastSeen: d.last_seen, createdAt: d.created_at, updatedAt: d.updated_at, latencyMs: d.latency_ms, uploadKbps: d.upload_kbps, downloadKbps: d.download_kbps, group: d.group_name, capabilities: JSON.parse(d.capabilities_json || '[]'), remoteReady: Boolean(d.mesh_group_id && d.mesh_node_id), usbRelayOnline: isUsbRelayOnline(d.id), accessRole: d.access_role || null, owner: d.owner_name || null };
+  return { id: d.id, name: d.name, hostname: d.hostname, os: d.os, appVersion: d.app_version, status: stale ? 'offline' : d.status, lastSeen: d.last_seen, createdAt: d.created_at, updatedAt: d.updated_at, latencyMs: d.latency_ms, uploadKbps: d.upload_kbps, downloadKbps: d.download_kbps, group: d.group_name, capabilities: JSON.parse(d.capabilities_json || '[]'), remoteReady: Boolean(d.mesh_group_id && d.mesh_node_id), usbRelayOnline: isUsbRelayOnline(d.id) && usbRelayBoundCount(d.id) > 0, accessRole: d.access_role || null, owner: d.owner_name || null };
 }
 function accessibleDevice(userId, deviceId) {
   return db.prepare(`SELECT d.*, da.access_role, u.username AS owner_name FROM devices d
@@ -470,140 +342,6 @@ function accessibleDevice(userId, deviceId) {
     ))`).get(userId, deviceId, userId, userId);
 }
 
-const CHAT_EVENT_MAX_BYTES = 32 * 1024;
-const CHAT_AGENT_BATCH_MAX = 20;
-const CHAT_THREAD_ID_RE = /^cht_[a-f0-9]{24}$/;
-const CHAT_SENSITIVE_METADATA_KEY_RE = /(?:device[_-]?secret|authorization|password|passwd|credential|bearer|access[_-]?token|refresh[_-]?token|client[_-]?secret)/i;
-
-function chatInputError(code, message) {
-  return Object.assign(new Error(message), { status: 400, code });
-}
-function parseChatCursor(value) {
-  if (value == null || value === '') return 0;
-  const text = String(value);
-  if (!/^\d{1,15}$/.test(text)) return null;
-  const parsed = Number(text);
-  return Number.isSafeInteger(parsed) ? parsed : null;
-}
-function parseChatMetadata(json) {
-  try {
-    const parsed = JSON.parse(json || '{}');
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch { return {}; }
-}
-function sanitizeChatMetadata(value, depth = 0) {
-  if (value == null) return null;
-  if (depth > 4) throw chatInputError('INVALID_METADATA', '会话元数据层级过深');
-  if (typeof value === 'string') {
-    if (value.length > 4096) throw chatInputError('INVALID_METADATA', '会话元数据字段过长');
-    return value;
-  }
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw chatInputError('INVALID_METADATA', '会话元数据包含无效数字');
-    return value;
-  }
-  if (typeof value === 'boolean') return value;
-  if (Array.isArray(value)) {
-    if (value.length > 50) throw chatInputError('INVALID_METADATA', '会话元数据数组过长');
-    return value.map((item) => sanitizeChatMetadata(item, depth + 1));
-  }
-  if (typeof value === 'object') {
-    const keys = Object.keys(value);
-    if (keys.length > 50) throw chatInputError('INVALID_METADATA', '会话元数据字段过多');
-    const result = {};
-    for (const key of keys) {
-      if (!key || key.length > 64 || key === '__proto__' || key === 'prototype' || key === 'constructor') throw chatInputError('INVALID_METADATA', '会话元数据字段名无效');
-      if (CHAT_SENSITIVE_METADATA_KEY_RE.test(key)) throw chatInputError('SENSITIVE_METADATA_REJECTED', '会话元数据不能包含密钥或凭据字段');
-      result[key] = sanitizeChatMetadata(value[key], depth + 1);
-    }
-    return result;
-  }
-  throw chatInputError('INVALID_METADATA', '会话元数据格式无效');
-}
-function serializeChatMetadata(value) {
-  const normalized = value == null ? {} : sanitizeChatMetadata(value);
-  const json = JSON.stringify(normalized);
-  if (Buffer.byteLength(json, 'utf8') > 8192) throw chatInputError('INVALID_METADATA', '会话元数据不能超过 8 KB');
-  return { json, value: normalized };
-}
-function publicChatEvent(row) {
-  return { seq: Number(row.seq), threadId: row.thread_id, role: row.role, kind: row.kind, content: row.content, metadata: parseChatMetadata(row.metadata_json), createdAt: row.created_at };
-}
-function publicChatThread(row) {
-  return {
-    id: row.id, userId: row.user_id, deviceId: row.device_id, title: row.title,
-    createdAt: row.created_at, updatedAt: row.updated_at, deviceName: row.device_name || null,
-    deviceStatus: row.device_status || null, accessRole: row.effective_access_role || null,
-    codexThreadId: row.codex_thread_id || null, projectId: row.project_id || null,
-    projectName: row.project_name || null, cwd: row.cwd || null,
-    preview: row.preview || null, isCodex: Number(row.is_codex || 0) === 1,
-    provider: row.provider || 'codex',
-    archived: Number(row.archived || 0) === 1
-  };
-}
-function isoFromUnixSeconds(value) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric) || numeric <= 0) return now();
-  const date = new Date(numeric * 1000);
-  return Number.isNaN(date.getTime()) ? now() : date.toISOString();
-}
-function codexText(value, maxLength) {
-  if (typeof value !== 'string') return '';
-  const cleaned = value.replace(/\u0000/g, '').trim();
-  return cleaned.length > maxLength ? cleaned.slice(0, maxLength) : cleaned;
-}
-function insertCodexThreadAction(deviceId, threadId, codexThreadId, action, createdAt) {
-  if (!codexThreadId) return null;
-  const id = uid('cta');
-  // The latest user intent supersedes any action that has not reached the device yet.
-  db.prepare('DELETE FROM codex_thread_actions WHERE device_id=? AND thread_id=? AND completed_at IS NULL')
-    .run(deviceId, threadId);
-  db.prepare('INSERT INTO codex_thread_actions(id,device_id,thread_id,codex_thread_id,action,created_at) VALUES(?,?,?,?,?,?)')
-    .run(id, deviceId, threadId, codexThreadId, action, createdAt);
-  return id;
-}
-
-function queueCodexThreadAction(deviceId, threadId, codexThreadId, action) {
-  if (!codexThreadId) return null;
-  const createdAt = now();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const id = insertCodexThreadAction(deviceId, threadId, codexThreadId, action, createdAt);
-    db.exec('COMMIT');
-    return id;
-  } catch (e) {
-    try { db.exec('ROLLBACK'); } catch {}
-    throw e;
-  }
-}
-
-function deviceForChat(user, deviceId) {
-  const device = accessibleDevice(user.id, deviceId);
-  if (device) {
-    device.effective_access_role = user.role === 'admin' ? 'admin' : (device.owner_id === user.id ? 'owner' : device.access_role);
-    return device;
-  }
-  if (user.role === 'admin') {
-    const adminDevice = db.prepare(`SELECT d.*, u.username AS owner_name FROM devices d JOIN users u ON u.id=d.owner_id WHERE d.id=?`).get(deviceId);
-    if (adminDevice) { adminDevice.effective_access_role = 'admin'; return adminDevice; }
-  }
-  return null;
-}
-function chatRoleCanControl(role) {
-  return role === 'admin' || role === 'owner' || role === 'operator';
-}
-function loadChatThread(user, threadId) {
-  const row = db.prepare(`SELECT t.*, d.owner_id AS device_owner_id, d.name AS device_name, d.status AS device_status, da.access_role
-    FROM chat_threads t JOIN devices d ON d.id=t.device_id
-    LEFT JOIN device_access da ON da.device_id=d.id AND da.user_id=?
-    WHERE t.id=?`).get(user.id, threadId);
-  if (!row) return null;
-  const accessRole = row.device_owner_id === user.id ? 'owner' : row.access_role;
-  if (user.role !== 'admin' && !accessRole) return null;
-  if (user.role !== 'admin' && row.user_id !== user.id && !(Number(row.is_codex || 0) === 1 && ['owner', 'operator'].includes(accessRole))) return null;
-  row.effective_access_role = user.role === 'admin' ? 'admin' : accessRole;
-  return row;
-}
 function requireDeviceBearer(req, res) {
   const match = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''));
   if (!match) { error(req, res, 401, 'UNAUTHENTICATED', '缺少设备凭据'); return null; }
@@ -615,13 +353,14 @@ function requireDeviceBearer(req, res) {
 }
 function liveKitReady() { return Boolean(LIVEKIT_API_KEY && LIVEKIT_API_SECRET && LIVEKIT_URL); }
 function usbTicketReady() { return Boolean(USB_TICKET_SECRET && USB_TICKET_SECRET.length >= 32); }
-let usbPresenceCache = { mtimeMs: -1, entries: [] };
+let usbPresenceCache = { stamp: '', entries: [] };
 function usbPresenceClients() {
   try {
     const stat = fs.statSync(USB_PRESENCE_FILE);
-    if (stat.mtimeMs !== usbPresenceCache.mtimeMs) {
+    const stamp = `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino || 0}`;
+    if (stamp !== usbPresenceCache.stamp) {
       const payload = JSON.parse(fs.readFileSync(USB_PRESENCE_FILE, 'utf8'));
-      usbPresenceCache = { mtimeMs: stat.mtimeMs, entries: Array.isArray(payload.clients) ? payload.clients : [] };
+      usbPresenceCache = { stamp, entries: Array.isArray(payload.clients) ? payload.clients : [] };
     }
     const nowSeconds = Date.now() / 1000;
     const clients = new Map();
@@ -632,11 +371,12 @@ function usbPresenceClients() {
     }
     return clients;
   } catch {
-    usbPresenceCache = { mtimeMs: -1, entries: [] };
+    usbPresenceCache = { stamp: '', entries: [] };
     return new Map();
   }
 }
 function isUsbRelayOnline(deviceId) { return usbPresenceClients().has(String(deviceId)); }
+function usbRelayBoundCount(deviceId) { return Number(usbPresenceClients().get(String(deviceId))?.device_info?.bound_devices || 0); }
 async function revokeUsbRelayDevice(deviceId, revokeHost = false) {
   try {
     const response = await fetch(`${USB_RELAY_ADMIN_URL}/revoke?device_id=${encodeURIComponent(deviceId)}&host=${revokeHost ? '1' : '0'}`, {
@@ -654,6 +394,7 @@ async function revokeRealtimeAccessForUser(userId) {
     LEFT JOIN device_access da ON da.device_id=d.id
     WHERE d.owner_id=? OR da.user_id=?`).all(userId, userId);
   for (const device of devices) await revokeUsbRelayDevice(device.id, false);
+  await closeRemoteSessionsForUser(userId, 'access_revoked');
   db.prepare(`UPDATE android_remote_sessions SET status='closed',closed_at=?,close_reason='access_revoked'
     WHERE requester_id=? AND status IN ('pending','approved')`).run(now(), userId);
   db.prepare(`UPDATE remote_requests SET status='cancelled'
@@ -663,7 +404,7 @@ function usbTicket(role, deviceId, subject, ttlSeconds = USB_TICKET_MINUTES * 60
   if (!usbTicketReady()) throw new Error('USB_TICKET_NOT_CONFIGURED');
   const issued = Math.floor(Date.now() / 1000);
   const payload = { iss: 'arch-console', aud: 'arch-usb', sub: String(subject), role, deviceId: String(deviceId),
-    iat: issued, nbf: issued - 5, exp: issued + ttlSeconds, jti: crypto.randomBytes(18).toString('base64url') };
+    iat: issued, iatMs: Date.now(), nbf: issued - 5, exp: issued + ttlSeconds, jti: crypto.randomBytes(18).toString('base64url') };
   const unsigned = b64url(JSON.stringify(payload));
   const signature = crypto.createHmac('sha256', USB_TICKET_SECRET).update(unsigned).digest('base64url');
   return unsigned + '.' + signature;
@@ -728,7 +469,7 @@ function requestTargetDevice(target, kind, requesterId) {
   for (const device of devices) {
     let capabilities = []; try { capabilities = JSON.parse(device.capabilities_json || '[]'); } catch {}
     if (kind === 'desktop' && capabilities.includes('desktop') && device.mesh_node_id && device.mesh_group_id) return device;
-    if (kind === 'usb' && capabilities.includes('usb_host') && isUsbRelayOnline(device.id)) return device;
+    if (kind === 'usb' && capabilities.includes('usb_host') && isUsbRelayOnline(device.id) && usbRelayBoundCount(device.id) > 0) return device;
   }
   return null;
 }
@@ -785,16 +526,36 @@ async function ensureMeshGroup(device) {
   db.prepare('UPDATE devices SET mesh_group_id=?,updated_at=? WHERE id=?').run(group.id, now(), device.id);
   return group.id;
 }
+function remoteDesktopCapabilities(allowFiles, viewOnly = false) {
+  const list = ['desktop'];
+  if (!viewOnly) list.push('keyboard', 'mouse', 'clipboard', 'multi_monitor');
+  if (allowFiles && !viewOnly) list.push('files');
+  return list;
+}
+
 async function closeRemoteSession(row, reason = 'expired') {
-  if (!row || row.closed_at) return;
+  if (!row || row.closed_at) return true;
+  const pending = remoteSessionTimers.get(row.id);
+  if (pending) { clearTimeout(pending); remoteSessionTimers.delete(row.id); }
   db.prepare('UPDATE remote_sessions SET handoff_cipher=NULL,expires_at=?,close_reason=? WHERE id=? AND closed_at IS NULL').run(now(), reason, row.id);
   try {
     await mesh.removeTemporaryUser(row.mesh_user_id);
     db.prepare('UPDATE remote_sessions SET closed_at=? WHERE id=? AND closed_at IS NULL').run(now(), row.id);
+    return true;
   } catch (error) {
-    // Keep closed_at NULL and expire the row so the sweeper retries cleanup.
+    // Keep closed_at NULL and the row expired so the sweeper retries until MeshCentral confirms removal.
     console.error('remote.cleanup_failed', row.id, error.code || '');
+    throw Object.assign(new Error('远程连接撤销尚未完成，请稍后重试'), { code: 'REMOTE_REVOKE_FAILED', status: 503, cause: error });
   }
+}
+async function closeRemoteSessionsForUser(userId, reason = 'access_revoked') {
+  const rows = db.prepare(`SELECT rs.* FROM remote_sessions rs JOIN devices d ON d.id=rs.device_id
+    WHERE rs.closed_at IS NULL AND (rs.user_id=? OR d.owner_id=?)`).all(userId, userId);
+  for (const row of rows) await closeRemoteSession(row, reason);
+}
+async function closeRemoteSessionsRequestedByUser(userId, reason = 'logout') {
+  const rows = db.prepare('SELECT * FROM remote_sessions WHERE closed_at IS NULL AND user_id=?').all(userId);
+  for (const row of rows) await closeRemoteSession(row, reason);
 }
 async function closeRemoteSessionsForDevice(deviceId, reason) {
   const rows = db.prepare('SELECT * FROM remote_sessions WHERE device_id=? AND closed_at IS NULL').all(deviceId);
@@ -818,19 +579,31 @@ function sweepExpiredSessions() {
   db.prepare('DELETE FROM sessions WHERE expires_at<=? OR last_seen<=?').run(now(), cutoff);
 }
 
-function sweepCodexHistoryRequests() {
-  const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-  db.prepare("UPDATE codex_history_requests SET completed_at=?,error_code='REQUEST_EXPIRED' WHERE completed_at IS NULL AND requested_at<=?").run(now(), cutoff);
-}
-
+let remoteSweepInFlight = false;
 async function sweepRemoteSessions() {
-  const rows = db.prepare('SELECT * FROM remote_sessions WHERE closed_at IS NULL AND expires_at<=?').all(now());
-  for (const row of rows) await closeRemoteSession(row, 'expired');
+  if (remoteSweepInFlight) return;
+  remoteSweepInFlight = true;
+  try {
+    const rows = db.prepare('SELECT * FROM remote_sessions WHERE closed_at IS NULL AND expires_at<=?').all(now());
+    for (const row of rows) {
+      try { await closeRemoteSession(row, 'expired'); }
+      catch (error) { console.error('remote.sweep_cleanup_failed', row.id, error.code || ''); }
+    }
+  } finally {
+    remoteSweepInFlight = false;
+  }
 }
+const remoteSessionTimers = new Map();
 function scheduleRemoteSession(row) {
+  const existing = remoteSessionTimers.get(row.id);
+  if (existing) { clearTimeout(existing); remoteSessionTimers.delete(row.id); }
   const delay = Math.max(1000, Math.min(2_147_000_000, new Date(row.expires_at).getTime() - Date.now() + 1000));
-  const timer = setTimeout(() => closeRemoteSession(row, 'expired').catch((error) => console.error('remote.close_failed', error.code || '')), delay);
+  const timer = setTimeout(() => {
+    remoteSessionTimers.delete(row.id);
+    closeRemoteSession(row, 'expired').catch((error) => console.error('remote.close_failed', error.code || ''));
+  }, delay);
   timer.unref();
+  remoteSessionTimers.set(row.id, timer);
 }
 function remoteHostAllowed(req) {
   const host = String(req.headers.host || '').toLowerCase();
@@ -844,12 +617,12 @@ const meshLookupAt = new Map();
 function refreshMeshNode(device) {
   if (!device || !device.mesh_group_id || device.mesh_node_id) return;
   const last = meshLookupAt.get(device.id) || 0;
-  if (Date.now() - last < 10_000) return;
+  if (Date.now() - last < 5_000) return;
   meshLookupAt.set(device.id, Date.now());
   mesh.listGroupDevices(device.mesh_group_id).then((rows) => {
     if (!rows.length) return;
     const nodeId = rows[0].nodeId;
-    const capabilities = new Set(['desktop', 'keyboard', 'mouse', 'files', 'audio', 'clipboard', 'multi_monitor']);
+    const capabilities = new Set(['desktop', 'keyboard', 'mouse', 'files', 'clipboard', 'multi_monitor']);
     try { for (const item of JSON.parse(device.capabilities_json || '[]')) if (typeof item === 'string') capabilities.add(item); } catch {}
     db.prepare('UPDATE devices SET mesh_node_id=?,mesh_enrolled_at=?,capabilities_json=?,updated_at=? WHERE id=?').run(nodeId, now(), JSON.stringify([...capabilities]), now(), device.id);
     audit(null, { headers: {}, socket: {} }, 'device.remote_enrolled', 'device', device.id, { nodeId });
@@ -863,7 +636,9 @@ function deviceRowsForUser(userId, admin = false, query = '%') {
   const sql = admin
     ? `SELECT d.*, u.username AS owner_name FROM devices d JOIN users u ON u.id=d.owner_id WHERE d.name LIKE ? OR COALESCE(d.hostname,'') LIKE ? ORDER BY d.created_at DESC`
     : `SELECT d.*, da.access_role, u.username AS owner_name FROM devices d JOIN device_access da ON da.device_id=d.id AND da.user_id=? JOIN users u ON u.id=d.owner_id WHERE d.name LIKE ? OR COALESCE(d.hostname,'') LIKE ? ORDER BY d.created_at DESC`;
-  return (admin ? db.prepare(sql).all(query, query) : db.prepare(sql).all(userId, query, query)).map(publicDevice);
+  const rows = admin ? db.prepare(sql).all(query, query) : db.prepare(sql).all(userId, query, query);
+  for (const row of rows) if (row.mesh_group_id && !row.mesh_node_id) refreshMeshNode(row);
+  return rows.map(publicDevice);
 }
 function bootstrap() {
   const count = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
@@ -892,7 +667,7 @@ function serveStatic(req, res, pathname) {
 async function route(req, res) {
   const url = new URL(req.url, PUBLIC_ORIGIN); const p = url.pathname; const method = req.method;
   if (!validBrowserOrigin(req)) return error(req, res, 403, 'ORIGIN_REJECTED', '请求来源不受信任');
-  if (p === '/api/health' && method === 'GET') return json(req, res, 200, { ok: true, service: 'arch-console', version: '2.4.69', time: now() });
+  if (p === '/api/health' && method === 'GET') return json(req, res, 200, { ok: true, service: 'arch-console', version: '2.4.81', time: now() });
   if (p === '/downloads/archremote/windows/stable/manifest.json' && method === 'GET') {
     res.writeHead(302, { Location: PUBLIC_ORIGIN + '/downloads/windows-stable.json', 'Cache-Control': 'no-store', 'Content-Length': 0 });
     return res.end();
@@ -943,6 +718,8 @@ async function route(req, res) {
 
   if (p === '/api/auth/logout' && method === 'POST') {
     const auth = requireAuth(req, res); if (!auth) return;
+    try { await closeRemoteSessionsRequestedByUser(auth.user.id, 'logout'); }
+    catch (error) { return error(req, res, error.status || 503, error.code || 'LOGOUT_REVOKE_FAILED', '暂时无法安全结束远程会话，请稍后重试'); }
     db.prepare('DELETE FROM sessions WHERE id=?').run(auth.session.id); clearCookie(req, res, 'arch_session'); audit(auth, req, 'auth.logout', 'user', auth.user.id);
     return json(req, res, 200, { ok: true });
   }
@@ -958,9 +735,10 @@ async function route(req, res) {
     if (!verifyPassword(current, row.password_hash)) return error(req, res, 400, 'BAD_CURRENT_PASSWORD', '当前密码不正确');
     const problem = passwordProblem(next); if (problem) return error(req, res, 400, 'WEAK_PASSWORD', problem);
     if (current === next) return error(req, res, 400, 'PASSWORD_UNCHANGED', '新密码不能与当前密码相同');
+    try { await revokeRealtimeAccessForUser(auth.user.id); }
+    catch (error) { return error(req, res, error.status || 503, error.code || 'PASSWORD_REVOKE_FAILED', '暂时无法撤销现有远程会话，密码未修改，请稍后重试'); }
     db.prepare('UPDATE users SET password_hash=?,force_password_change=0,updated_at=? WHERE id=?').run(hashPassword(next), now(), auth.user.id);
     db.prepare('DELETE FROM sessions WHERE user_id=? AND id<>?').run(auth.user.id, auth.session.id); audit(auth, req, 'security.password_changed', 'user', auth.user.id);
-    await revokeRealtimeAccessForUser(auth.user.id);
     return json(req, res, 200, { ok: true, message: '密码已修改，其他设备已退出登录' });
   }
   if (p === '/api/me/sessions' && method === 'GET') {
@@ -1000,6 +778,19 @@ async function route(req, res) {
     audit(auth, req, 'device.registered', 'device', id, { name, hostname });
     return json(req, res, 201, { ok: true, device: publicDevice(accessibleDevice(auth.user.id, id)), deviceSecret: secret });
   }
+  if (p.match(/^\/api\/devices\/[^/]+\/rotate-secret$/) && method === 'POST') {
+    const auth = requireAuth(req, res); if (!auth) return;
+    const id = p.split('/')[3];
+    const device = accessibleDevice(auth.user.id, id);
+    if (!device) return error(req, res, 404, 'NOT_FOUND', '设备不存在');
+    if (auth.user.role !== 'admin' && device.owner_id !== auth.user.id) return error(req, res, 403, 'FORBIDDEN', '只有设备所有者可以更新设备凭据');
+    if (!rateLimit(`device-secret-rotate:${auth.user.id}`, 20, 60 * 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '设备凭据更新过于频繁，请稍后再试');
+    const secret = crypto.randomBytes(32).toString('base64url');
+    db.prepare("UPDATE devices SET device_secret_hash=?,status='offline',updated_at=? WHERE id=?").run(hashToken(secret), now(), id);
+    await revokeUsbRelayDevice(id, true).catch(() => {});
+    audit(auth, req, 'device.secret_rotated', 'device', id, {});
+    return json(req, res, 200, { ok: true, device: publicDevice(accessibleDevice(auth.user.id, id)), deviceSecret: secret });
+  }
   if (p.match(/^\/api\/devices\/[^/]+$/) && ['PATCH', 'DELETE'].includes(method)) {
     const auth = requireAuth(req, res); if (!auth) return; const id = p.split('/').pop(); const d = accessibleDevice(auth.user.id, id);
     if (!d) return error(req, res, 404, 'NOT_FOUND', '设备不存在');
@@ -1012,16 +803,18 @@ async function route(req, res) {
       return json(req, res, 200, { ok: true, device: publicDevice(accessibleDevice(auth.user.id, id)) });
     }
     if (!ownsDevice) {
-      const removed = db.prepare('DELETE FROM device_access WHERE device_id=? AND user_id=?').run(id, auth.user.id);
-      if (!removed.changes) return error(req, res, 403, 'FORBIDDEN', '没有可移除的设备访问权限');
+      if (!db.prepare('SELECT 1 FROM device_access WHERE device_id=? AND user_id=?').get(id, auth.user.id)) return error(req, res, 403, 'FORBIDDEN', '没有可移除的设备访问权限');
       await revokeUsbRelayDevice(id, false);
-      await closeRemoteSessionsForUserDevice(id, auth.user.id, 'access_removed');
+      try { await closeRemoteSessionsForUserDevice(id, auth.user.id, 'access_removed'); }
+      catch (error) { return error(req, res, error.status || 503, error.code || 'ACCESS_REVOKE_FAILED', '暂时无法撤销现有远程连接，请稍后重试'); }
+      db.prepare('DELETE FROM device_access WHERE device_id=? AND user_id=?').run(id, auth.user.id);
       closeAndroidSessionsForDevice(id, 'access_removed', auth.user.id);
       audit(auth, req, 'device.access_removed', 'device', id, { name: d.name });
       return json(req, res, 200, { ok: true, removedAccess: true });
     }
     await revokeUsbRelayDevice(id, true);
-    await closeRemoteSessionsForDevice(id, 'device_deleted');
+    try { await closeRemoteSessionsForDevice(id, 'device_deleted'); }
+    catch (error) { return error(req, res, error.status || 503, error.code || 'DEVICE_REVOKE_FAILED', '暂时无法撤销设备上的远程连接，设备未删除，请稍后重试'); }
     closeAndroidSessionsForDevice(id, 'device_deleted');
     if (d.mesh_group_id) await mesh.removeDeviceGroup(d.mesh_group_id).catch((error) => console.error('mesh.group_delete_failed', error.code || ''));
     db.prepare('DELETE FROM devices WHERE id=?').run(id); audit(auth, req, 'device.deleted', 'device', id, { name: d.name });
@@ -1126,6 +919,7 @@ async function route(req, res) {
     if (!['owner', 'operator', 'admin'].includes(role)) return error(req, res, 403, 'FORBIDDEN', '没有使用此设备 USB 的权限');
     if (device.status !== 'online' || !device.last_seen || Date.now() - new Date(device.last_seen).getTime() > 90_000) return error(req, res, 409, 'DEVICE_OFFLINE', '目标设备当前不在线');
     if (!isUsbRelayOnline(deviceId)) return error(req, res, 409, 'USB_HOST_OFFLINE', '共享端 USB 隧道未连接，请先在共享端点击“启动共享”并完成升级');
+    if (usbRelayBoundCount(deviceId) < 1) return error(req, res, 409, 'USB_NO_SHARED_DEVICE', '对方已开启 USB 共享，但还没有选择要共享的 USB 设备');
     let capabilities = []; try { capabilities = JSON.parse(device.capabilities_json || '[]'); } catch {}
     if (!capabilities.includes('usb_host')) return error(req, res, 409, 'USB_NOT_ENABLED', '目标设备尚未启用 USB 共享');
     const expires = new Date(Date.now() + USB_TICKET_MINUTES * 60 * 1000);
@@ -1148,6 +942,7 @@ async function route(req, res) {
   }
   if (p === '/api/agent/usb/offline' && method === 'POST') {
     const device = requireDeviceBearer(req, res); if (!device) return;
+    await revokeUsbRelayDevice(device.id, true);
     const capabilities = new Set(); try { for (const item of JSON.parse(device.capabilities_json || '[]')) capabilities.add(item); } catch {}
     capabilities.delete('usb_host');
     db.prepare('UPDATE devices SET capabilities_json=?,updated_at=? WHERE id=?').run(JSON.stringify([...capabilities]), now(), device.id);
@@ -1172,7 +967,8 @@ async function route(req, res) {
       AND status IN ('pending','approved') AND redeemed_at IS NULL AND expires_at>? ORDER BY created_at DESC LIMIT 1`).get(auth.user.id, device.id, kind, now());
     if (active) return json(req, res, 200, { ok: true, request: publicRemoteRequest(active, null, device.name), reused: true });
     const id = uid('rrq'); const created = new Date(); const expires = new Date(created.getTime() + 2 * 60 * 1000);
-    const options = { allowFiles: body.allowFiles === true, viewOnly: body.viewOnly === true };
+    const viewOnly = body.viewOnly === true;
+    const options = { allowFiles: body.allowFiles === true && !viewOnly, viewOnly };
     db.prepare(`INSERT INTO remote_requests(id,requester_id,device_id,owner_id,kind,status,options_json,created_at,expires_at)
       VALUES(?,?,?,?,?,'pending',?,?,?)`).run(id, auth.user.id, device.id, device.owner_id, kind, JSON.stringify(options), created.toISOString(), expires.toISOString());
     audit(auth, req, 'remote_request.created', 'device', device.id, { requestId: id, kind, target });
@@ -1219,7 +1015,7 @@ async function route(req, res) {
     }
     const body = await readJson(req, 16 * 1024);
     const options = row.kind === 'desktop'
-      ? { allowFiles: body.allowFiles !== false, viewOnly: body.viewOnly === true }
+      ? { allowFiles: body.allowFiles !== false && body.viewOnly !== true, viewOnly: body.viewOnly === true }
       : {};
     const approvedExpires = new Date(Date.now() + 5 * 60 * 1000);
     const result = db.prepare("UPDATE remote_requests SET status='approved',options_json=?,responded_at=?,expires_at=? WHERE id=? AND status='pending'")
@@ -1240,8 +1036,7 @@ async function route(req, res) {
     if (row.status !== 'online' || stale) return error(req, res, 409, 'DEVICE_OFFLINE', '对方设备当前不在线');
     if (row.request_kind === 'usb') {
       if (!usbTicketReady()) return error(req, res, 503, 'USB_UNAVAILABLE', 'USB 共享服务尚未就绪');
-      const relay = usbPresenceClients().get(row.id);
-      if (!relay || Number(relay.device_info?.bound_devices || 0) < 1) return error(req, res, 409, 'USB_NO_SHARED_DEVICE', '对方当前没有可连接的共享 USB 设备');
+      if (usbRelayBoundCount(row.id) < 1) return error(req, res, 409, 'USB_NO_SHARED_DEVICE', '对方当前没有可连接的共享 USB 设备');
       const claimed = db.prepare('UPDATE remote_requests SET redeemed_at=? WHERE id=? AND status=\'approved\' AND redeemed_at IS NULL').run(now(), id);
       if (!claimed.changes) return error(req, res, 409, 'REQUEST_USED', '申请已经使用');
       const expires = new Date(Date.now() + USB_TICKET_MINUTES * 60 * 1000);
@@ -1254,22 +1049,28 @@ async function route(req, res) {
     const groupId = await ensureMeshGroup(row);
     const sessionId = uid('rse'); const email = `archsession-${sessionId.slice(4)}@${SESSION_EMAIL_DOMAIN}`;
     const meshPassword = `ArchR!${crypto.randomBytes(24).toString('base64url')}9aA`;
-    await mesh.createTemporaryUser(email, meshPassword, groupId, { allowFiles: options.allowFiles === true, viewOnly: options.viewOnly === true });
+    const viewOnly = options.viewOnly === true;
+    const allowFiles = options.allowFiles === true && !viewOnly;
     const ticket = crypto.randomBytes(32).toString('base64url');
     const created = new Date(); const handoffExpires = new Date(created.getTime() + REMOTE_HANDOFF_SECONDS * 1000);
     const expires = new Date(created.getTime() + REMOTE_SESSION_MINUTES * 60 * 1000);
-    db.exec('BEGIN IMMEDIATE');
+    const redeemedAt = now();
+    const claimed = db.prepare('UPDATE remote_requests SET redeemed_at=? WHERE id=? AND status=\'approved\' AND redeemed_at IS NULL').run(redeemedAt, id);
+    if (!claimed.changes) return error(req, res, 409, 'REQUEST_USED', '申请已经使用');
+    const sessionRow = { id: sessionId, mesh_user_id: `user//${email}`, expires_at: handoffExpires.toISOString(), closed_at: null };
+    db.prepare(`INSERT INTO remote_sessions(id,user_id,device_id,mesh_user_id,mesh_group_id,handoff_hash,handoff_cipher,created_at,handoff_expires_at,expires_at,ip,user_agent)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(sessionId, auth.user.id, row.id, sessionRow.mesh_user_id, groupId, hmac(ticket),
+      encryptText(JSON.stringify({ email, password: meshPassword })), now(), handoffExpires.toISOString(), handoffExpires.toISOString(), getClientIp(req), String(req.headers['user-agent'] || '').slice(0, 300));
     try {
-      const claimed = db.prepare('UPDATE remote_requests SET redeemed_at=? WHERE id=? AND status=\'approved\' AND redeemed_at IS NULL').run(now(), id);
-      if (!claimed.changes) { db.exec('ROLLBACK'); return error(req, res, 409, 'REQUEST_USED', '申请已经使用'); }
-      db.prepare(`INSERT INTO remote_sessions(id,user_id,device_id,mesh_user_id,mesh_group_id,handoff_hash,handoff_cipher,created_at,handoff_expires_at,expires_at,ip,user_agent)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(sessionId, auth.user.id, row.id, `user//${email}`, groupId, hmac(ticket),
-        encryptText(JSON.stringify({ email, password: meshPassword })), now(), handoffExpires.toISOString(), expires.toISOString(), getClientIp(req), String(req.headers['user-agent'] || '').slice(0, 300));
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} await mesh.removeTemporaryUser(`user//${email}`).catch(() => {}); throw e; }
+      await mesh.createTemporaryUser(email, meshPassword, groupId, { allowFiles, viewOnly });
+      db.prepare('UPDATE remote_sessions SET expires_at=? WHERE id=? AND closed_at IS NULL').run(expires.toISOString(), sessionId);
+    } catch (e) {
+      try { await closeRemoteSession(sessionRow, 'mesh_create_failed'); db.prepare('UPDATE remote_requests SET redeemed_at=NULL WHERE id=? AND redeemed_at=?').run(id, redeemedAt); } catch {}
+      throw e;
+    }
     audit(auth, req, 'remote_request.desktop_connected', 'device', row.id, { requestId: id, sessionId });
     return json(req, res, 201, { ok: true, kind: 'desktop', desktop: { ok: true, sessionId, url: remoteUrl(sessionId, ticket), expiresAt: expires.toISOString(), handoffExpiresAt: handoffExpires.toISOString(),
-      capabilities: ['desktop','keyboard','mouse','audio','clipboard','multi_monitor', ...(options.allowFiles ? ['files'] : [])] } });
+      capabilities: remoteDesktopCapabilities(allowFiles, viewOnly) } });
   }
 
   if (p.match(/^\/api\/devices\/[^/]+\/android-remote\/request$/) && method === 'POST') {
@@ -1313,7 +1114,16 @@ async function route(req, res) {
     if (!claimed.changes) return error(req, res, 409, 'REQUEST_ALREADY_HANDLED', '协助请求已经处理');
     const targetToken = liveKitToken('target:' + device.id, row.room_name, 'target', 900);
     audit(null, req, 'android_remote.approved', 'device', device.id, { requestId: id, scopes } );
-    return json(req, res, 200, { ok: true, status: 'approved', sessionId: id, roomName: row.room_name, url: LIVEKIT_URL, token: targetToken, scopes, expiresAt: expires.toISOString() });
+    return json(req, res, 200, { ok: true, status: 'approved', sessionId: id, roomName: row.room_name, url: LIVEKIT_URL, token: targetToken, tokenExpiresAt: new Date(Date.now() + 900 * 1000).toISOString(), scopes, expiresAt: expires.toISOString() });
+  }
+  if (p.match(/^\/api\/agent\/android-remote\/[^/]+\/token$/) && method === 'POST') {
+    const device = requireDeviceBearer(req, res); if (!device) return;
+    if (!rateLimit(`android-target-token:${device.id}`, 30, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '请求过多，请稍后再试');
+    const id = p.split('/')[4];
+    const row = db.prepare('SELECT * FROM android_remote_sessions WHERE id=? AND device_id=?').get(id, device.id);
+    if (!row || row.status !== 'approved' || new Date(row.expires_at).getTime() <= Date.now()) return error(req, res, 404, 'SESSION_EXPIRED', '手机协助会话已结束');
+    const token = liveKitToken('target:' + device.id, row.room_name, 'target', 900);
+    return json(req, res, 200, { ok: true, url: LIVEKIT_URL, token, tokenExpiresAt: new Date(Date.now() + 900 * 1000).toISOString(), expiresAt: row.expires_at });
   }
   if (p.match(/^\/api\/agent\/android-remote\/[^/]+\/close$/) && method === 'POST') {
     const device = requireDeviceBearer(req, res); if (!device) return; const id = p.split('/')[4];
@@ -1343,7 +1153,16 @@ async function route(req, res) {
     if (!row || row.status !== 'approved' || new Date(row.expires_at).getTime() <= Date.now() || row.viewer_used_at || !safeEqual(row.viewer_hash || '', hmac(ticket))) return error(req, res, 404, 'VIEWER_EXPIRED', '远程协助已结束，请重新发起');
     const claimed = db.prepare('UPDATE android_remote_sessions SET viewer_used_at=? WHERE id=? AND viewer_used_at IS NULL').run(now(), id);
     if (!claimed.changes) return error(req, res, 409, 'VIEWER_USED', '查看凭据已经使用');
-    return json(req, res, 200, { ok: true, roomName: row.room_name, url: LIVEKIT_URL, token: liveKitToken('viewer:' + row.requester_id, row.room_name, 'viewer', 900), scopes: JSON.parse(row.scopes_json || '{}'), expiresAt: row.expires_at });
+    return json(req, res, 200, { ok: true, roomName: row.room_name, url: LIVEKIT_URL, token: liveKitToken('viewer:' + row.requester_id, row.room_name, 'viewer', 900), tokenExpiresAt: new Date(Date.now() + 900 * 1000).toISOString(), scopes: JSON.parse(row.scopes_json || '{}'), expiresAt: row.expires_at });
+  }
+  if (p.match(/^\/api\/android-remote\/[^/]+\/viewer-refresh$/) && method === 'POST') {
+    if (!rateLimit(`android-viewer-refresh:${getClientIp(req)}`, 30, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '请求过多，请稍后再试');
+    const id = p.split('/')[3]; const body = await readJson(req); const ticket = String(body.ticket || '');
+    if (!/^[A-Za-z0-9_-]{40,64}$/.test(ticket)) return error(req, res, 400, 'INVALID_TICKET', '查看凭据无效');
+    const row = db.prepare('SELECT * FROM android_remote_sessions WHERE id=?').get(id);
+    const active = row && row.status === 'approved' && new Date(row.expires_at).getTime() > Date.now() && row.viewer_used_at && safeEqual(row.viewer_hash || '', hmac(ticket));
+    if (!active) return error(req, res, 404, 'VIEWER_EXPIRED', '远程协助已结束，请重新发起');
+    return json(req, res, 200, { ok: true, roomName: row.room_name, url: LIVEKIT_URL, token: liveKitToken('viewer:' + row.requester_id, row.room_name, 'viewer', 900), tokenExpiresAt: new Date(Date.now() + 900 * 1000).toISOString(), expiresAt: row.expires_at });
   }
   if (p.match(/^\/api\/android-remote\/[^/]+\/viewer-close$/) && method === 'POST') {
     const id = p.split('/')[3]; const body = await readJson(req); const ticket = String(body.ticket || '');
@@ -1373,19 +1192,27 @@ async function route(req, res) {
     if (!device.mesh_node_id) return error(req, res, 409, 'REMOTE_NOT_READY', '远程桌面组件尚未完成注册');
     const body = await readJson(req);
     const capabilities = JSON.parse(device.capabilities_json || '[]');
-    const allowFiles = body.allowFiles === true && capabilities.includes('files');
+    const viewOnly = body.viewOnly === true;
+    const allowFiles = body.allowFiles === true && capabilities.includes('files') && !viewOnly;
     const initialMode = body.initialMode === 'files' && allowFiles ? 'files' : 'desktop';
     const groupId = await ensureMeshGroup(device);
     const sessionId = uid('rse'); const email = `archsession-${sessionId.slice(4)}@${SESSION_EMAIL_DOMAIN}`;
     const password = `ArchR!${crypto.randomBytes(24).toString('base64url')}9aA`;
-    await mesh.createTemporaryUser(email, password, groupId, { allowFiles, viewOnly: body.viewOnly === true });
     const ticket = crypto.randomBytes(32).toString('base64url');
     const created = new Date(); const handoffExpires = new Date(created.getTime() + REMOTE_HANDOFF_SECONDS * 1000);
     const expires = new Date(created.getTime() + REMOTE_SESSION_MINUTES * 60 * 1000);
+    const sessionRow = { id: sessionId, mesh_user_id: `user//${email}`, expires_at: handoffExpires.toISOString(), closed_at: null };
     db.prepare(`INSERT INTO remote_sessions(id,user_id,device_id,mesh_user_id,mesh_group_id,handoff_hash,handoff_cipher,created_at,handoff_expires_at,expires_at,ip,user_agent)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(sessionId, auth.user.id, id, `user//${email}`, groupId, hmac(ticket), encryptText(JSON.stringify({ email, password })), now(), handoffExpires.toISOString(), expires.toISOString(), getClientIp(req), String(req.headers['user-agent'] || '').slice(0, 300));
-    audit(auth, req, 'remote.session_created', 'device', id, { sessionId, allowFiles, initialMode, viewOnly: body.viewOnly === true, expiresAt: expires.toISOString() });
-    return json(req, res, 201, { ok: true, sessionId, url: remoteUrl(sessionId, ticket, initialMode), expiresAt: expires.toISOString(), handoffExpiresAt: handoffExpires.toISOString(), capabilities: ['desktop', 'keyboard', 'mouse', 'audio', 'clipboard', 'multi_monitor', ...(allowFiles ? ['files'] : [])] });
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(sessionId, auth.user.id, id, sessionRow.mesh_user_id, groupId, hmac(ticket), encryptText(JSON.stringify({ email, password })), now(), handoffExpires.toISOString(), handoffExpires.toISOString(), getClientIp(req), String(req.headers['user-agent'] || '').slice(0, 300));
+    try {
+      await mesh.createTemporaryUser(email, password, groupId, { allowFiles, viewOnly });
+      db.prepare('UPDATE remote_sessions SET expires_at=? WHERE id=? AND closed_at IS NULL').run(expires.toISOString(), sessionId);
+    } catch (e) {
+      try { await closeRemoteSession(sessionRow, 'mesh_create_failed'); } catch {}
+      throw e;
+    }
+    audit(auth, req, 'remote.session_created', 'device', id, { sessionId, allowFiles, initialMode, viewOnly, expiresAt: expires.toISOString() });
+    return json(req, res, 201, { ok: true, sessionId, url: remoteUrl(sessionId, ticket, initialMode), expiresAt: expires.toISOString(), handoffExpiresAt: handoffExpires.toISOString(), capabilities: remoteDesktopCapabilities(allowFiles, viewOnly) });
   }
   if (p === '/api/remote-assist/usb-session' && method === 'POST') {
     const auth = requireAuth(req, res); if (!auth) return;
@@ -1398,7 +1225,7 @@ async function route(req, res) {
     if (!usbTicketReady()) return error(req, res, 503, 'USB_UNAVAILABLE', 'USB 共享服务尚未就绪');
     const relay = usbPresenceClients().get(record.id);
     if (!relay) return error(req, res, 409, 'USB_HOST_OFFLINE', '对方尚未开启 USB 共享，请让对方在每个 USB 设备后面点击“共享”');
-    const sharedDeviceCount = Number(relay.device_info?.bound_devices || 0);
+    const sharedDeviceCount = usbRelayBoundCount(record.id);
     if (sharedDeviceCount < 1) return error(req, res, 409, 'USB_NO_SHARED_DEVICE', '对方已开启 USB 共享，但还没有选择要共享的设备');
     const consumed = db.prepare('UPDATE remote_assist_codes SET used_at=? WHERE id=? AND used_at IS NULL').run(now(), record.assist_id);
     if (!consumed.changes) return error(req, res, 409, 'ASSIST_ALREADY_USED', '该验证码已经使用，请让对方刷新');
@@ -1417,26 +1244,30 @@ async function route(req, res) {
     const { record } = validated;
     if (!record.mesh_node_id || !record.mesh_group_id) return error(req, res, 409, 'REMOTE_NOT_READY', '对方设备尚未启用远程协助');
     const capabilities = (() => { try { const value = JSON.parse(record.capabilities_json || '[]'); return Array.isArray(value) ? value : []; } catch { return []; } })();
-    const allowFiles = body.allowFiles === true && capabilities.includes('files');
+    const viewOnly = body.viewOnly === true;
+    const allowFiles = body.allowFiles === true && capabilities.includes('files') && !viewOnly;
     const groupId = await ensureMeshGroup(record);
     const sessionId = uid('rse');
     const email = `archsession-${sessionId.slice(4)}@${SESSION_EMAIL_DOMAIN}`;
     const meshPassword = `ArchR!${crypto.randomBytes(24).toString('base64url')}9aA`;
-    await mesh.createTemporaryUser(email, meshPassword, groupId, { allowFiles, viewOnly: body.viewOnly === true });
     const ticket = crypto.randomBytes(32).toString('base64url');
     const created = new Date(); const handoffExpires = new Date(created.getTime() + REMOTE_HANDOFF_SECONDS * 1000);
     const expires = new Date(created.getTime() + REMOTE_SESSION_MINUTES * 60 * 1000);
-    db.exec('BEGIN IMMEDIATE');
+    const consumed = db.prepare('UPDATE remote_assist_codes SET used_at=? WHERE id=? AND used_at IS NULL').run(now(), record.assist_id);
+    if (!consumed.changes) return error(req, res, 409, 'ASSIST_ALREADY_USED', '该验证码已经使用，请让对方刷新');
+    const sessionRow = { id: sessionId, mesh_user_id: `user//${email}`, expires_at: handoffExpires.toISOString(), closed_at: null };
+    db.prepare(`INSERT INTO remote_sessions(id,user_id,device_id,mesh_user_id,mesh_group_id,handoff_hash,handoff_cipher,created_at,handoff_expires_at,expires_at,ip,user_agent)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(sessionId, auth.user.id, record.id, sessionRow.mesh_user_id, groupId,
+      hmac(ticket), encryptText(JSON.stringify({ email, password: meshPassword })), now(), handoffExpires.toISOString(), handoffExpires.toISOString(), getClientIp(req), String(req.headers['user-agent'] || '').slice(0, 300));
     try {
-      const consumed = db.prepare('UPDATE remote_assist_codes SET used_at=? WHERE id=? AND used_at IS NULL').run(now(), record.assist_id);
-      if (!consumed.changes) { db.exec('ROLLBACK'); return error(req, res, 409, 'ASSIST_ALREADY_USED', '该验证码已经使用，请让对方刷新'); }
-      db.prepare(`INSERT INTO remote_sessions(id,user_id,device_id,mesh_user_id,mesh_group_id,handoff_hash,handoff_cipher,created_at,handoff_expires_at,expires_at,ip,user_agent)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(sessionId, auth.user.id, record.id, `user//${email}`, groupId,
-        hmac(ticket), encryptText(JSON.stringify({ email, password: meshPassword })), now(), handoffExpires.toISOString(), expires.toISOString(), getClientIp(req), String(req.headers['user-agent'] || '').slice(0, 300));
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} await mesh.removeTemporaryUser(`user//${email}`).catch(() => {}); throw e; }
-    audit(auth, req, 'remote_assist.connected', 'device', record.id, { sessionId, allowFiles, viewOnly: body.viewOnly === true, expiresAt: expires.toISOString() });
-    return json(req, res, 201, { ok: true, sessionId, url: remoteUrl(sessionId, ticket), expiresAt: expires.toISOString(), handoffExpiresAt: handoffExpires.toISOString(), capabilities: ['desktop', 'keyboard', 'mouse', 'audio', 'clipboard', 'multi_monitor', ...(allowFiles ? ['files'] : [])] });
+      await mesh.createTemporaryUser(email, meshPassword, groupId, { allowFiles, viewOnly });
+      db.prepare('UPDATE remote_sessions SET expires_at=? WHERE id=? AND closed_at IS NULL').run(expires.toISOString(), sessionId);
+    } catch (e) {
+      try { await closeRemoteSession(sessionRow, 'mesh_create_failed'); } catch {}
+      throw e;
+    }
+    audit(auth, req, 'remote_assist.connected', 'device', record.id, { sessionId, allowFiles, viewOnly, expiresAt: expires.toISOString() });
+    return json(req, res, 201, { ok: true, sessionId, url: remoteUrl(sessionId, ticket), expiresAt: expires.toISOString(), handoffExpiresAt: handoffExpires.toISOString(), capabilities: remoteDesktopCapabilities(allowFiles, viewOnly) });
   }
   if (p.match(/^\/api\/remote-sessions\/[^/]+\/close$/) && method === 'POST') {
     const auth = requireAuth(req, res); if (!auth) return;
@@ -1444,9 +1275,24 @@ async function route(req, res) {
     const row = db.prepare(`SELECT rs.*,d.owner_id FROM remote_sessions rs JOIN devices d ON d.id=rs.device_id WHERE rs.id=?`).get(sessionId);
     if (!row) return error(req, res, 404, 'NOT_FOUND', '远程会话不存在');
     if (auth.user.role !== 'admin' && row.user_id !== auth.user.id && row.owner_id !== auth.user.id) return error(req, res, 403, 'FORBIDDEN', '无权关闭此远程会话');
-    await closeRemoteSession(row, 'user_closed');
+    try { await closeRemoteSession(row, 'user_closed'); }
+    catch (error) { return error(req, res, error.status || 503, error.code || 'REMOTE_REVOKE_FAILED', '远程会话正在收尾，请稍后重试'); }
     audit(auth, req, 'remote.session_closed', 'device', row.device_id, { sessionId });
     return json(req, res, 200, { ok: true });
+  }
+  if (p.match(/^\/api\/remote-sessions\/[^/]+\/extend$/) && method === 'POST') {
+    const auth = requireAuth(req, res); if (!auth) return;
+    const sessionId = p.split('/')[3];
+    const row = db.prepare(`SELECT rs.*,d.owner_id FROM remote_sessions rs JOIN devices d ON d.id=rs.device_id WHERE rs.id=?`).get(sessionId);
+    if (!row) return error(req, res, 404, 'NOT_FOUND', '远程会话不存在');
+    if (row.closed_at || new Date(row.expires_at).getTime() <= Date.now()) return error(req, res, 410, 'SESSION_EXPIRED', '远程会话已结束，请重新发起');
+    if (auth.user.role !== 'admin' && row.user_id !== auth.user.id && row.owner_id !== auth.user.id) return error(req, res, 403, 'FORBIDDEN', '无权续期此远程会话');
+    const expires = new Date(Date.now() + REMOTE_SESSION_MINUTES * 60 * 1000);
+    const expiresIso = expires.toISOString();
+    const updated = db.prepare('UPDATE remote_sessions SET expires_at=? WHERE id=? AND closed_at IS NULL').run(expiresIso, sessionId);
+    if (!updated.changes) return error(req, res, 410, 'SESSION_EXPIRED', '远程会话已结束，请重新发起');
+    scheduleRemoteSession({ ...row, expires_at: expiresIso });
+    return json(req, res, 200, { ok: true, expiresAt: expiresIso });
   }
   if (p.match(/^\/api\/remote\/handoff\/[^/]+$/) && method === 'GET') {
     if (!remoteHostAllowed(req)) return error(req, res, 404, 'NOT_FOUND', '页面不存在');
@@ -1477,560 +1323,6 @@ async function route(req, res) {
       return error(req, res, 502, 'REMOTE_UNAVAILABLE', '远程桌面暂时不可用，请稍后重试');
     }
   }
-  if (p === '/api/agent/codex/sync' && method === 'POST') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    if (!rateLimit(`agent-codex-sync:${device.id}`, 30, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '同步过于频繁，请稍后再试');
-    const body = await readJson(req, 4 * 1024 * 1024);
-    if (!Array.isArray(body.projects) || !Array.isArray(body.threads)) return error(req, res, 400, 'INVALID_SYNC', '同步数据格式无效');
-    if (body.projects.length > 200 || body.threads.length > 1000) return error(req, res, 413, 'SYNC_TOO_LARGE', '同步条目过多');
-    const syncedAt = now();
-    const projectRows = [];
-    for (const item of body.projects) {
-      if (!item || typeof item !== 'object') continue;
-      const id = codexText(item.id, 128);
-      const name = codexText(item.name, 160);
-      if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !name) continue;
-      const roots = Array.isArray(item.roots)
-        ? item.roots.map((root) => codexText(root, 1024)).filter(Boolean).slice(0, 32)
-        : [];
-      const position = Number.isSafeInteger(item.position) ? Math.max(0, Math.min(100000, item.position)) : 0;
-      const sourceUpdatedAt = isoFromUnixSeconds(item.updatedAt);
-      db.prepare(`INSERT INTO codex_projects(id,device_id,name,roots_json,position,source_updated_at,synced_at)
-        VALUES(?,?,?,?,?,?,?) ON CONFLICT(id,device_id) DO UPDATE SET name=excluded.name,roots_json=excluded.roots_json,
-        position=excluded.position,source_updated_at=excluded.source_updated_at,synced_at=excluded.synced_at`)
-        .run(id, device.id, name, JSON.stringify(roots), position, sourceUpdatedAt, syncedAt);
-      projectRows.push({ id, name, roots });
-    }
-    const bindings = [];
-    const deletedThreadIds = new Set(db.prepare("SELECT codex_thread_id FROM codex_thread_actions WHERE device_id=? AND action='delete' AND (completed_at IS NULL OR error_code IS NULL)")
-      .all(device.id).map((row) => row.codex_thread_id));
-    const pendingArchiveStates = new Map(db.prepare(`SELECT t.codex_thread_id, a.action FROM codex_thread_actions a
-      JOIN chat_threads t ON t.id=a.thread_id
-      WHERE a.device_id=? AND a.completed_at IS NULL AND a.action IN ('archive','unarchive')`)
-      .all(device.id).map((row) => [row.codex_thread_id, row.action === 'archive']));
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const item of body.threads) {
-        if (!item || typeof item !== 'object') continue;
-        const codexThreadId = codexText(item.codexThreadId, 128);
-        if (!/^[0-9a-fA-F-]{36}$/.test(codexThreadId) || deletedThreadIds.has(codexThreadId)) continue;
-        const projectId = /^[A-Za-z0-9_-]{8,128}$/.test(String(item.projectId || '')) ? String(item.projectId) : null;
-        const projectName = codexText(item.projectName, 160) || null;
-        const cwd = codexText(item.cwd, 1024) || null;
-        const preview = codexText(item.preview, 1000) || null;
-        const sourceTitle = codexText(item.title, 120);
-        const usableSourceTitle = sourceTitle && !['?', 'null', 'undefined'].includes(sourceTitle.toLowerCase()) ? sourceTitle : '';
-        const usablePreview = preview && !['?', 'null', 'undefined'].includes(preview.toLowerCase()) ? preview : '';
-        const title = usableSourceTitle || (usablePreview ? usablePreview.slice(0, 80) : 'Codex 会话');
-        const sourceUpdatedAt = isoFromUnixSeconds(item.updatedAt);
-        const desiredArchived = pendingArchiveStates.has(codexThreadId) ? pendingArchiveStates.get(codexThreadId) : item.archived === true;
-        const existing = db.prepare('SELECT * FROM chat_threads WHERE device_id=? AND codex_thread_id=?').get(device.id, codexThreadId);
-        let threadId;
-        if (existing) {
-          threadId = existing.id;
-          const effectiveUpdatedAt = String(existing.updated_at || '') > sourceUpdatedAt ? existing.updated_at : sourceUpdatedAt;
-          db.prepare(`UPDATE chat_threads SET title=?,project_id=?,project_name=?,cwd=?,preview=?,source_updated_at=?,updated_at=?,is_codex=1,archived=? WHERE id=?`)
-            .run(title, projectId, projectName, cwd, preview, sourceUpdatedAt, effectiveUpdatedAt, desiredArchived ? 1 : 0, threadId);
-        } else {
-          threadId = uid('cht');
-          db.prepare(`INSERT INTO chat_threads(id,user_id,device_id,title,created_at,updated_at,codex_thread_id,project_id,project_name,cwd,preview,source_updated_at,is_codex,archived)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?)`)
-            .run(threadId, device.owner_id, device.id, title, isoFromUnixSeconds(item.createdAt), sourceUpdatedAt,
-              codexThreadId, projectId, projectName, cwd, preview, sourceUpdatedAt, desiredArchived ? 1 : 0);
-        }
-        bindings.push({ codexThreadId, threadId });
-      }
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
-    return json(req, res, 200, { ok: true, syncedAt, projects: projectRows.length, threads: bindings.length, bindings });
-  }
-
-  if (p === '/api/agent/codex/bind' && method === 'POST') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    const body = await readJson(req, 16 * 1024);
-    const threadId = codexText(body.threadId, 128);
-    const codexThreadId = codexText(body.codexThreadId, 128);
-    if (!CHAT_THREAD_ID_RE.test(threadId) || !/^[0-9a-fA-F-]{36}$/.test(codexThreadId)) return error(req, res, 400, 'INVALID_BINDING', '会话绑定参数无效');
-    let thread = null; let actionId = null; let cwd = null;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      thread = db.prepare('SELECT * FROM chat_threads WHERE id=? AND device_id=?').get(threadId, device.id);
-      if (!thread) { db.exec('ROLLBACK'); return error(req, res, 410, 'THREAD_DELETED', '本地会话已删除'); }
-      if (thread.codex_thread_id && thread.codex_thread_id !== codexThreadId) {
-        db.exec('ROLLBACK'); return error(req, res, 409, 'ALREADY_BOUND', '会话已经绑定其他 Codex 线程');
-      }
-      cwd = codexText(body.cwd, 1024) || thread.cwd || null;
-      const changed = db.prepare('UPDATE chat_threads SET codex_thread_id=?,cwd=?,is_codex=1,updated_at=? WHERE id=? AND device_id=?')
-        .run(codexThreadId, cwd, now(), threadId, device.id);
-      if (!changed.changes) { db.exec('ROLLBACK'); return error(req, res, 410, 'THREAD_DELETED', '本地会话已删除'); }
-      if (Number(thread.archived || 0) === 1)
-        actionId = insertCodexThreadAction(device.id, threadId, codexThreadId, 'archive', now());
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
-    return json(req, res, 200, { ok: true, threadId, codexThreadId, cwd, actionId });
-  }
-
-  if (p === '/api/agent/codex/rebind' && method === 'POST') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    const body = await readJson(req, 32 * 1024);
-    const threadId = codexText(body.threadId, 128);
-    const previousCodexThreadId = codexText(body.previousCodexThreadId, 128);
-    const codexThreadId = codexText(body.codexThreadId, 128);
-    if (!CHAT_THREAD_ID_RE.test(threadId) || !/^[0-9a-fA-F-]{36}$/.test(previousCodexThreadId) || !/^[0-9a-fA-F-]{36}$/.test(codexThreadId)) {
-      return error(req, res, 400, 'INVALID_BINDING', '会话重绑定参数无效');
-    }
-    const thread = db.prepare('SELECT * FROM chat_threads WHERE id=? AND device_id=?').get(threadId, device.id);
-    if (!thread) return error(req, res, 404, 'NOT_FOUND', '本地会话不存在');
-    if (thread.codex_thread_id && thread.codex_thread_id !== previousCodexThreadId) return error(req, res, 409, 'BINDING_CHANGED', '会话绑定已发生变化，请刷新后重试');
-    const cwd = codexText(body.cwd, 1024) || thread.cwd || null;
-    db.prepare('UPDATE chat_threads SET codex_thread_id=?,cwd=?,is_codex=1,updated_at=? WHERE id=?').run(codexThreadId, cwd, now(), threadId);
-    audit({ user: { id: device.owner_id } }, req, 'chat.codex_rebound', 'chat_thread', threadId, { previousCodexThreadId, codexThreadId });
-    return json(req, res, 200, { ok: true, threadId, previousCodexThreadId, codexThreadId, cwd });
-  }
-
-  if (p === '/api/agent/codex/history/pending' && method === 'GET') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    if (!rateLimit(`agent-codex-history:${device.id}`, 120, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '请求过于频繁');
-    const rows = db.prepare(`SELECT r.*, t.cwd FROM codex_history_requests r JOIN chat_threads t ON t.id=r.thread_id
-      WHERE r.device_id=? AND r.completed_at IS NULL ORDER BY r.requested_at ASC LIMIT 20`).all(device.id);
-    return json(req, res, 200, { ok: true, requests: rows.map((row) => ({
-      id: row.id, threadId: row.thread_id, codexThreadId: row.codex_thread_id, cwd: row.cwd || null, requestedAt: row.requested_at
-    })) });
-  }
-
-  if (p.match(/^\/api\/agent\/codex\/history\/[^/]+\/complete$/) && method === 'POST') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    const requestId = decodeURIComponent(p.split('/')[5]);
-    if (!/^chr_[a-f0-9]{24}$/.test(requestId)) return error(req, res, 400, 'INVALID_REQUEST', '历史同步请求无效');
-    const body = await readJson(req, 8 * 1024);
-    const errorCode = body.errorCode == null ? null : codexText(body.errorCode, 80) || 'SYNC_FAILED';
-    const result = db.prepare('UPDATE codex_history_requests SET completed_at=?,error_code=? WHERE id=? AND device_id=? AND completed_at IS NULL').run(now(), errorCode, requestId, device.id);
-    if (!result.changes) return error(req, res, 404, 'NOT_FOUND', '历史同步请求不存在或已完成');
-    return json(req, res, 200, { ok: true });
-  }
-
-  if (p.match(/^\/api\/devices\/[^/]+\/codex$/) && method === 'GET') {
-    const auth = requireAuth(req, res); if (!auth) return;
-    const deviceId = decodeURIComponent(p.split('/')[3]);
-    const device = deviceForChat(auth.user, deviceId);
-    if (!device) return error(req, res, 404, 'NOT_FOUND', '设备不存在或无权访问');
-    if (!chatRoleCanControl(device.effective_access_role)) return error(req, res, 403, 'FORBIDDEN', '当前账号没有查看 Codex 工作区的权限');
-    const projects = db.prepare('SELECT * FROM codex_projects WHERE device_id=? ORDER BY position ASC,name COLLATE NOCASE ASC').all(deviceId).map((row) => ({
-      id: row.id, name: row.name, roots: (() => { try { const value = JSON.parse(row.roots_json); return Array.isArray(value) ? value : []; } catch { return []; } })(),
-      position: Number(row.position || 0), updatedAt: row.source_updated_at
-    }));
-    const rows = auth.user.role === 'admin'
-      ? db.prepare(`SELECT t.*,d.name AS device_name,d.status AS device_status,'admin' AS effective_access_role FROM chat_threads t JOIN devices d ON d.id=t.device_id WHERE t.device_id=? ORDER BY t.updated_at DESC`).all(deviceId)
-      : db.prepare(`SELECT t.*,d.name AS device_name,d.status AS device_status,CASE WHEN d.owner_id=? THEN 'owner' ELSE da.access_role END AS effective_access_role
-          FROM chat_threads t JOIN devices d ON d.id=t.device_id LEFT JOIN device_access da ON da.device_id=d.id AND da.user_id=?
-          WHERE t.device_id=? AND (t.user_id=? OR (t.is_codex=1 AND (d.owner_id=? OR da.access_role IN ('owner','operator'))))
-          ORDER BY t.updated_at DESC`).all(auth.user.id, auth.user.id, deviceId, auth.user.id, auth.user.id);
-    return json(req, res, 200, { ok: true, device: { id: device.id, name: device.name, status: device.status, lastSeen: device.last_seen },
-      projects, threads: rows.map(publicChatThread), synced: rows.some((row) => Number(row.is_codex || 0) === 1) });
-  }
-
-  if (p.match(/^\/api\/chat\/threads\/[^/]+\/sync$/) && method === 'POST') {
-    const auth = requireAuth(req, res); if (!auth) return;
-    if (!rateLimit(`chat-history-sync:${auth.user.id}`, 30, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '同步请求过于频繁');
-    const threadId = decodeURIComponent(p.split('/')[4]);
-    if (!CHAT_THREAD_ID_RE.test(threadId)) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在');
-    const thread = loadChatThread(auth.user, threadId);
-    if (!thread) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在或无权访问');
-    if (!chatRoleCanControl(thread.effective_access_role)) return error(req, res, 403, 'FORBIDDEN', '当前账号没有同步权限');
-    if (!thread.codex_thread_id) return json(req, res, 200, { ok: true, queued: false, reason: 'UNBOUND' });
-    const pending = db.prepare('SELECT id FROM codex_history_requests WHERE thread_id=? AND completed_at IS NULL ORDER BY requested_at DESC LIMIT 1').get(threadId);
-    if (pending) return json(req, res, 200, { ok: true, queued: true, requestId: pending.id });
-    const id = uid('chr');
-    db.prepare('INSERT INTO codex_history_requests(id,device_id,thread_id,codex_thread_id,requested_at) VALUES(?,?,?,?,?)')
-      .run(id, thread.device_id, threadId, thread.codex_thread_id, now());
-    return json(req, res, 202, { ok: true, queued: true, requestId: id });
-  }
-
-  if (p.match(/^\/api\/devices\/[^/]+\/chat\/thread$/) && method === 'POST') {
-    const auth = requireAuth(req, res); if (!auth) return;
-    const deviceId = decodeURIComponent(p.split('/')[3]);
-    const device = deviceForChat(auth.user, deviceId);
-    if (!device) return error(req, res, 404, 'NOT_FOUND', '设备不存在或无权访问');
-    if (!chatRoleCanControl(device.effective_access_role)) return error(req, res, 403, 'FORBIDDEN', '只有设备所有者或操作员可以创建AI 对话');
-    const body = await readJson(req, 8 * 1024);
-    if (body.title != null && typeof body.title !== 'string') return error(req, res, 400, 'INVALID_TITLE', '会话标题必须为字符串');
-    const title = body.title == null ? `${device.name} · AI 会话` : body.title.trim();
-    if (!title || title.length > 120) return error(req, res, 400, 'INVALID_TITLE', '会话标题长度需为 1–120 个字符');
-    const createNew = body.newThread === true;
-    const requestedProjectId = typeof body.projectId === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(body.projectId) ? body.projectId : null;
-    let requestedProject = null;
-    if (requestedProjectId) {
-      requestedProject = db.prepare('SELECT * FROM codex_projects WHERE id=? AND device_id=?').get(requestedProjectId, deviceId);
-      if (!requestedProject) return error(req, res, 400, 'INVALID_PROJECT', '项目不存在或不属于当前设备');
-    }
-    const projectRoots = requestedProject ? (() => { try { const value = JSON.parse(requestedProject.roots_json); return Array.isArray(value) ? value : []; } catch { return []; } })() : [];
-    const cwd = typeof projectRoots[0] === 'string' ? codexText(projectRoots[0], 1024) : null;
-    const touched = now();
-    let thread = null; let reused = false; let newThreadId = null;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      if (!createNew) {
-        thread = db.prepare('SELECT * FROM chat_threads WHERE user_id=? AND device_id=? ORDER BY updated_at DESC LIMIT 1').get(auth.user.id, deviceId);
-      }
-      if (thread) {
-        reused = true;
-        db.prepare('UPDATE chat_threads SET updated_at=? WHERE id=?').run(touched, thread.id);
-      } else {
-        const id = uid('cht');
-        newThreadId = id;
-        db.prepare(`INSERT INTO chat_threads(id,user_id,device_id,title,created_at,updated_at,project_id,project_name,cwd,is_codex)
-          VALUES(?,?,?,?,?,?,?,?,?,0)`).run(id, auth.user.id, deviceId, title, touched, touched,
-          requestedProject?.id || null, requestedProject?.name || null, cwd || null);
-        db.prepare(`INSERT INTO codex_thread_initializations(id,device_id,thread_id,project_id,cwd,title,requested_at)
-          VALUES(?,?,?,?,?,?,?)`).run(uid('cti'), deviceId, id, requestedProject?.id || null, cwd || null, title, touched);
-      }
-      thread = thread || db.prepare('SELECT * FROM chat_threads WHERE id=?').get(newThreadId);
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
-    thread.device_name = device.name; thread.device_status = device.status; thread.effective_access_role = device.effective_access_role;
-    if (!reused) audit(auth, req, 'chat.thread_created', 'chat_thread', thread.id, { deviceId });
-    return json(req, res, reused ? 200 : 201, { ok: true, thread: publicChatThread(thread), reused });
-  }
-
-  if (p === '/api/chat/threads' && method === 'GET') {
-    const auth = requireAuth(req, res); if (!auth) return;
-    const rows = auth.user.role === 'admin'
-      ? db.prepare(`SELECT t.*, d.name AS device_name, d.status AS device_status, 'admin' AS effective_access_role
-          FROM chat_threads t JOIN devices d ON d.id=t.device_id ORDER BY t.updated_at DESC`).all()
-      : db.prepare(`SELECT t.*, d.name AS device_name, d.status AS device_status,
-          CASE WHEN d.owner_id=? THEN 'owner' ELSE da.access_role END AS effective_access_role
-          FROM chat_threads t JOIN devices d ON d.id=t.device_id
-          LEFT JOIN device_access da ON da.device_id=d.id AND da.user_id=?
-          WHERE t.user_id=? AND (d.owner_id=? OR da.user_id IS NOT NULL)
-          ORDER BY t.updated_at DESC`).all(auth.user.id, auth.user.id, auth.user.id, auth.user.id);
-    return json(req, res, 200, { ok: true, threads: rows.map(publicChatThread) });
-  }
-
-  if (p.match(/^\/api\/chat\/threads\/[^/]+$/) && method === 'GET') {
-    const auth = requireAuth(req, res); if (!auth) return;
-    const threadId = decodeURIComponent(p.split('/').pop());
-    if (!CHAT_THREAD_ID_RE.test(threadId)) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在');
-    const after = parseChatCursor(url.searchParams.get('after'));
-    if (after == null) return error(req, res, 400, 'INVALID_CURSOR', 'after 必须是非负整数');
-    const thread = loadChatThread(auth.user, threadId);
-    if (!thread) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在或无权访问');
-    const rawEvents = db.prepare('SELECT * FROM chat_events WHERE thread_id=? AND seq>? ORDER BY seq ASC LIMIT 101').all(threadId, after);
-    const hasMore = rawEvents.length > 100;
-    if (hasMore) rawEvents.pop();
-    const events = rawEvents.map(publicChatEvent);
-    const threadView = publicChatThread(thread);
-    const initialization = db.prepare(`SELECT requested_at,completed_at,error_code FROM codex_thread_initializations
-      WHERE thread_id=? ORDER BY requested_at DESC LIMIT 1`).get(threadId);
-    threadView.initialization = {
-      status: thread.codex_thread_id ? 'ready' : !initialization ? 'none' : !initialization.completed_at ? 'pending' : initialization.error_code ? 'failed' : 'ready',
-      errorCode: initialization?.error_code || null,
-      requestedAt: initialization?.requested_at || null,
-      completedAt: initialization?.completed_at || null
-    };
-    return json(req, res, 200, { ok: true, thread: threadView, events, hasMore, nextAfter: events.length ? events[events.length - 1].seq : after });
-  }
-
-  if (p.match(/^\/api\/chat\/threads\/[^/]+\/archive$/) && method === 'POST') {
-    const auth = requireAuth(req, res); if (!auth) return;
-    const threadId = decodeURIComponent(p.split('/')[4]);
-    if (!CHAT_THREAD_ID_RE.test(threadId)) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在');
-    const thread = loadChatThread(auth.user, threadId);
-    if (!thread) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在或无权访问');
-    if (!chatRoleCanControl(thread.effective_access_role)) return error(req, res, 403, 'FORBIDDEN', '当前账号没有归档权限');
-    let actionId = null;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const changed = db.prepare('UPDATE chat_threads SET archived=1,updated_at=? WHERE id=?').run(now(), threadId);
-      if (!changed.changes) throw new Error('归档会话状态更新失败');
-      actionId = insertCodexThreadAction(thread.device_id, threadId, thread.codex_thread_id, 'archive', now());
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
-    audit(auth, req, 'chat.archived', 'chat_thread', threadId, { actionId });
-    return json(req, res, 200, { ok: true, archived: true, actionId });
-  }
-
-  if (p.match(/^\/api\/chat\/threads\/[^/]+\/unarchive$/) && method === 'POST') {
-    const auth = requireAuth(req, res); if (!auth) return;
-    const threadId = decodeURIComponent(p.split('/')[4]);
-    if (!CHAT_THREAD_ID_RE.test(threadId)) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在');
-    const thread = loadChatThread(auth.user, threadId);
-    if (!thread) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在或无权访问');
-    if (!chatRoleCanControl(thread.effective_access_role)) return error(req, res, 403, 'FORBIDDEN', '当前账号没有恢复权限');
-    let actionId = null;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const changed = db.prepare('UPDATE chat_threads SET archived=0,updated_at=? WHERE id=?').run(now(), threadId);
-      if (!changed.changes) throw new Error('取消归档状态更新失败');
-      actionId = insertCodexThreadAction(thread.device_id, threadId, thread.codex_thread_id, 'unarchive', now());
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
-    audit(auth, req, 'chat.unarchived', 'chat_thread', threadId, { actionId });
-    return json(req, res, 200, { ok: true, archived: false, actionId });
-  }
-
-  if (p.match(/^\/api\/chat\/threads\/[^/]+$/) && method === 'DELETE') {
-    const auth = requireAuth(req, res); if (!auth) return;
-    const threadId = decodeURIComponent(p.split('/')[4]);
-    if (!CHAT_THREAD_ID_RE.test(threadId)) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在');
-    const thread = loadChatThread(auth.user, threadId);
-    if (!thread) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在或无权访问');
-    if (!chatRoleCanControl(thread.effective_access_role)) return error(req, res, 403, 'FORBIDDEN', '当前账号没有删除权限');
-    let actionId = null;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      actionId = insertCodexThreadAction(thread.device_id, threadId, thread.codex_thread_id, 'delete', now());
-      const changed = db.prepare('DELETE FROM chat_threads WHERE id=?').run(threadId);
-      if (!changed.changes) throw new Error('删除会话记录失败');
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
-    audit(auth, req, 'chat.deleted', 'chat_thread', threadId, { actionId });
-    return json(req, res, 200, { ok: true, deleted: true, actionId });
-  }
-
-  if (p.match(/^\/api\/chat\/threads\/[^/]+\/messages$/) && method === 'POST') {
-    const auth = requireAuth(req, res); if (!auth) return;
-    if (!rateLimit(`chat-message:${auth.user.id}`, 60, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '消息发送过于频繁，请稍后再试');
-    const threadId = decodeURIComponent(p.split('/')[4]);
-    if (!CHAT_THREAD_ID_RE.test(threadId)) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在');
-    const thread = loadChatThread(auth.user, threadId);
-    if (!thread) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在或无权访问');
-    if (!chatRoleCanControl(thread.effective_access_role)) return error(req, res, 403, 'FORBIDDEN', '当前账号没有发送消息权限');
-    if (Number(thread.archived || 0) === 1) return error(req, res, 409, 'ARCHIVED_READ_ONLY', '已归档会话为只读，请先恢复会话');
-    const body = await readJson(req, 64 * 1024);
-    const text = typeof body.text === 'string' ? body.text : '';
-    if (!text.trim() || text.length > 20000) return error(req, res, 400, 'INVALID_MESSAGE', '消息长度需为 1–20000 个字符');
-    const createdAt = now();
-    let event = null;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = db.prepare('INSERT INTO chat_events(thread_id,role,kind,content,metadata_json,created_at) VALUES(?,?,?,?,?,?)').run(threadId, 'user', 'message', text, '{}', createdAt);
-      const seq = Number(db.prepare('SELECT last_insert_rowid() AS seq').get().seq);
-      db.prepare('UPDATE chat_threads SET updated_at=? WHERE id=?').run(createdAt, threadId);
-      event = db.prepare('SELECT * FROM chat_events WHERE seq=?').get(seq);
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
-    return json(req, res, 201, { ok: true, event: publicChatEvent(event) });
-  }
-
-  if (p.match(/^\/api\/chat\/threads\/[^/]+\/approval$/) && method === 'POST') {
-    const auth = requireAuth(req, res); if (!auth) return;
-    if (!rateLimit(`chat-approval:${auth.user.id}`, 120, 10 * 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '审批操作过于频繁，请稍后再试');
-    const threadId = decodeURIComponent(p.split('/')[4]);
-    if (!CHAT_THREAD_ID_RE.test(threadId)) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在');
-    const thread = loadChatThread(auth.user, threadId);
-    if (!thread) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在或无权访问');
-    if (!chatRoleCanControl(thread.effective_access_role)) return error(req, res, 403, 'FORBIDDEN', '只有设备所有者或操作员可以审批');
-    const body = await readJson(req, 8 * 1024);
-    const eventSeq = body.eventSeq;
-    const decision = body.decision;
-    if (!Number.isSafeInteger(eventSeq) || eventSeq < 1) return error(req, res, 400, 'INVALID_EVENT_SEQ', 'eventSeq 必须为正整数');
-    if (typeof decision !== 'string' || !['allow', 'deny'].includes(decision)) return error(req, res, 400, 'INVALID_DECISION', 'decision 只能为 allow 或 deny');
-    if (body.reason != null && typeof body.reason !== 'string') return error(req, res, 400, 'INVALID_REASON', '审批原因必须为字符串');
-    const reason = body.reason == null ? null : body.reason.trim();
-    if (reason && reason.length > 2000) return error(req, res, 400, 'INVALID_REASON', '审批原因不能超过 2000 个字符');
-    const approvalEvent = db.prepare('SELECT * FROM chat_events WHERE thread_id=? AND seq=?').get(threadId, eventSeq);
-    if (!approvalEvent) return error(req, res, 404, 'APPROVAL_EVENT_NOT_FOUND', '审批事件不存在');
-    if (!['assistant', 'system'].includes(approvalEvent.role) || approvalEvent.kind !== 'approval_delta') return error(req, res, 400, 'INVALID_APPROVAL_EVENT', '该事件不是有效的审批请求');
-    if (db.prepare('SELECT 1 FROM chat_approval_decisions WHERE thread_id=? AND event_seq=?').get(threadId, eventSeq)) return error(req, res, 409, 'APPROVAL_ALREADY_DECIDED', '该审批已经处理');
-    const id = uid('cad'); const createdAt = now();
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.prepare('INSERT INTO chat_approval_decisions(id,event_seq,thread_id,decision,reason,created_at) VALUES(?,?,?,?,?,?)').run(id, eventSeq, threadId, decision, reason || null, createdAt);
-      db.prepare('UPDATE chat_threads SET updated_at=? WHERE id=?').run(createdAt, threadId);
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
-    audit(auth, req, 'chat.approval_decided', 'chat_thread', threadId, { eventSeq, decision });
-    const metadata = parseChatMetadata(approvalEvent.metadata_json);
-    return json(req, res, 201, { ok: true, decision: { id, eventSeq, threadId, decision, reason: reason || null, requestId: typeof metadata.requestId === 'string' ? metadata.requestId : null, createdAt } });
-  }
-
-  if (p === '/api/agent/chat/pending' && method === 'GET') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    if (!rateLimit(`agent-chat-pending:${device.id}`, 120, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '会话轮询过于频繁，请稍后再试');
-    const after = parseChatCursor(url.searchParams.get('after'));
-    if (after == null) return error(req, res, 400, 'INVALID_CURSOR', 'after 必须是非负整数');
-    const rawMessages = db.prepare(`SELECT e.* FROM chat_events e
-      JOIN chat_threads t ON t.id=e.thread_id JOIN devices d ON d.id=t.device_id JOIN users u ON u.id=t.user_id
-      WHERE t.device_id=? AND u.status='active' AND (u.role='admin' OR d.owner_id=t.user_id OR EXISTS (
-        SELECT 1 FROM device_access da WHERE da.device_id=t.device_id AND da.user_id=t.user_id
-      )) AND e.role='user' AND e.kind='message' AND e.source_key IS NULL AND e.agent_ack_at IS NULL ORDER BY e.seq ASC LIMIT 501`).all(device.id);
-    const hasMore = rawMessages.length > 500;
-    if (hasMore) rawMessages.pop();
-    const messages = rawMessages.map((row) => {
-      const metadata = parseChatMetadata(row.metadata_json);
-      const thread = db.prepare('SELECT codex_thread_id,cwd,project_id FROM chat_threads WHERE id=?').get(row.thread_id);
-      return { threadId: row.thread_id, codexThreadId: thread?.codex_thread_id || null, cwd: thread?.cwd || null, projectId: thread?.project_id || null,
-        seq: Number(row.seq), text: row.content, requestId: typeof metadata.requestId === 'string' ? metadata.requestId : null, metadata, createdAt: row.created_at };
-    });
-    const decisionRows = db.prepare(`SELECT d.*, e.metadata_json AS event_metadata_json FROM chat_approval_decisions d
-      JOIN chat_threads t ON t.id=d.thread_id JOIN devices dv ON dv.id=t.device_id JOIN users u ON u.id=t.user_id
-      JOIN chat_events e ON e.seq=d.event_seq AND e.thread_id=d.thread_id
-      WHERE t.device_id=? AND u.status='active' AND (u.role='admin' OR dv.owner_id=t.user_id OR EXISTS (
-        SELECT 1 FROM device_access da WHERE da.device_id=t.device_id AND da.user_id=t.user_id
-      )) AND d.agent_ack_at IS NULL
-      ORDER BY d.created_at ASC LIMIT 100`).all(device.id);
-    const decisions = decisionRows.map((row) => {
-      const metadata = parseChatMetadata(row.event_metadata_json);
-      return { decisionId: row.id, threadId: row.thread_id, seq: Number(row.event_seq), decision: row.decision, reason: row.reason || null, requestId: typeof metadata.requestId === 'string' ? metadata.requestId : null, metadata, createdAt: row.created_at };
-    });
-    return json(req, res, 200, { ok: true, messages, decisions, hasMore, nextAfter: messages.length ? messages[messages.length - 1].seq : after });
-  }
-
-  if (p === '/api/agent/chat/ack' && method === 'POST') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    if (!rateLimit(`agent-chat-ack:${device.id}`, 240, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '确认操作过于频繁');
-    const body = await readJson(req, 32 * 1024);
-    if (!Array.isArray(body.seqs) || body.seqs.length < 1 || body.seqs.length > 100) return error(req, res, 400, 'INVALID_ACK', '确认序号数量无效');
-    const seqs = [...new Set(body.seqs.filter((value) => Number.isSafeInteger(value) && value > 0))];
-    if (!seqs.length) return error(req, res, 400, 'INVALID_ACK', '确认序号无效');
-    const placeholders = seqs.map(() => '?').join(',');
-    const result = db.prepare(`UPDATE chat_events SET agent_ack_at=? WHERE seq IN (${placeholders}) AND source_key IS NULL
-      AND EXISTS (SELECT 1 FROM chat_threads t WHERE t.id=chat_events.thread_id AND t.device_id=?)`).run(now(), ...seqs, device.id);
-    return json(req, res, 200, { ok: true, acknowledged: Number(result.changes || 0) });
-  }
-
-  if (p === '/api/agent/chat/decisions/ack' && method === 'POST') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    if (!rateLimit(`agent-chat-decision-ack:${device.id}`, 240, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '确认操作过于频繁');
-    const body = await readJson(req, 32 * 1024);
-    if (!Array.isArray(body.decisionIds) || body.decisionIds.length < 1 || body.decisionIds.length > 100) return error(req, res, 400, 'INVALID_ACK', '确认标识数量无效');
-    const ids = [...new Set(body.decisionIds.filter((value) => typeof value === 'string' && /^cad_[a-f0-9]{24}$/.test(value)))];
-    if (!ids.length) return error(req, res, 400, 'INVALID_ACK', '确认标识无效');
-    const placeholders = ids.map(() => '?').join(',');
-    const result = db.prepare(`UPDATE chat_approval_decisions SET agent_ack_at=? WHERE id IN (${placeholders})
-      AND EXISTS (SELECT 1 FROM chat_threads t WHERE t.id=chat_approval_decisions.thread_id AND t.device_id=?)`).run(now(), ...ids, device.id);
-    return json(req, res, 200, { ok: true, acknowledged: Number(result.changes || 0) });
-  }
-
-  if (p === '/api/agent/chat/events' && method === 'POST') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    if (!rateLimit(`agent-chat-events:${device.id}`, 120, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', 'Agent 事件提交过于频繁，请稍后再试');
-    const body = await readJson(req, 768 * 1024);
-    const threadId = typeof body.threadId === 'string' ? body.threadId : '';
-    if (!CHAT_THREAD_ID_RE.test(threadId)) return error(req, res, 400, 'INVALID_THREAD_ID', 'threadId 格式无效');
-    const thread = db.prepare('SELECT * FROM chat_threads WHERE id=?').get(threadId);
-    if (!thread) return error(req, res, 404, 'NOT_FOUND', 'AI 对话不存在');
-    if (thread.device_id !== device.id) return error(req, res, 403, 'FORBIDDEN', '该会话不属于当前设备');
-    if (!Array.isArray(body.events) || body.events.length < 1 || body.events.length > CHAT_AGENT_BATCH_MAX) return error(req, res, 400, 'INVALID_EVENTS', 'events 必须包含 1–20 条事件');
-    const normalized = [];
-    for (let index = 0; index < body.events.length; index += 1) {
-      const item = body.events[index];
-      if (!item || typeof item !== 'object' || Array.isArray(item)) return error(req, res, 400, 'INVALID_EVENT', `第 ${index + 1} 条事件格式无效`);
-      if (!['user', 'assistant', 'system'].includes(item.role)) return error(req, res, 400, 'INVALID_EVENT_ROLE', `第 ${index + 1} 条事件角色无效`);
-      if (!['message', 'status', 'approval_delta', 'delta', 'error'].includes(item.kind)) return error(req, res, 400, 'INVALID_EVENT_KIND', `第 ${index + 1} 条事件类型无效`);
-      if (typeof item.content !== 'string' || !item.content.trim() || item.content.length > 30000) return error(req, res, 400, 'INVALID_EVENT_CONTENT', `第 ${index + 1} 条事件内容长度无效`);
-      let metadata;
-      try { metadata = serializeChatMetadata(item.metadata); }
-      catch (e) { return error(req, res, e.status || 400, e.code || 'INVALID_METADATA', `第 ${index + 1} 条事件${e.message}`); }
-      if (item.kind === 'approval_delta' && (typeof metadata.value.requestId !== 'string' || !metadata.value.requestId.trim() || metadata.value.requestId.length > 128)) {
-        return error(req, res, 400, 'INVALID_APPROVAL_METADATA', `第 ${index + 1} 条审批事件必须包含有效 requestId`);
-      }
-      const eventSize = Buffer.byteLength(JSON.stringify({ role: item.role, kind: item.kind, content: item.content, metadata: metadata.value }), 'utf8');
-      if (eventSize > CHAT_EVENT_MAX_BYTES) return error(req, res, 413, 'EVENT_TOO_LARGE', `第 ${index + 1} 条事件超过 32 KB`);
-      const proposedSourceKey = typeof item.sourceKey === 'string' ? item.sourceKey
-        : (typeof metadata.value.sourceKey === 'string' ? metadata.value.sourceKey : null);
-      const sourceKey = proposedSourceKey && /^[A-Za-z0-9:._-]{1,256}$/.test(proposedSourceKey) ? proposedSourceKey : null;
-      normalized.push({ role: item.role, kind: item.kind, content: item.content, metadataJson: metadata.json, sourceKey });
-    }
-    const createdAt = now(); const inserted = [];
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const item of normalized) {
-        if (item.sourceKey) {
-          const existing = db.prepare('SELECT seq FROM chat_events WHERE thread_id=? AND source_key=?').get(threadId, item.sourceKey);
-          if (existing) continue;
-          if (item.role === 'user' && item.kind === 'message') {
-            const recent = new Date(Date.now() - 15 * 60 * 1000).toISOString();
-            const unlinked = db.prepare(`SELECT seq FROM chat_events WHERE thread_id=? AND role='user' AND kind='message'
-              AND content=? AND source_key IS NULL AND created_at>=? ORDER BY seq DESC LIMIT 1`).get(threadId, item.content, recent);
-            if (unlinked) {
-              db.prepare('UPDATE chat_events SET source_key=? WHERE seq=?').run(item.sourceKey, unlinked.seq);
-              continue;
-            }
-          }
-        }
-        db.prepare('INSERT OR IGNORE INTO chat_events(thread_id,role,kind,content,metadata_json,source_key,created_at) VALUES(?,?,?,?,?,?,?)')
-          .run(threadId, item.role, item.kind, item.content, item.metadataJson, item.sourceKey, createdAt);
-        const seq = Number(db.prepare('SELECT last_insert_rowid() AS seq').get().seq);
-        const stored = db.prepare('SELECT * FROM chat_events WHERE seq=?').get(seq);
-        if (!stored || stored.source_key !== item.sourceKey) continue;
-        inserted.push(publicChatEvent(stored));
-      }
-      db.prepare('UPDATE chat_threads SET updated_at=? WHERE id=?').run(createdAt, threadId);
-      db.exec('COMMIT');
-    } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
-    return json(req, res, 201, { ok: true, threadId, events: inserted });
-  }
-
-  if (p === '/api/agent/codex/init/pending' && method === 'GET') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    if (!rateLimit(`agent-codex-init:${device.id}`, 120, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '请求过于频繁');
-    const nowIso = now();
-    const leaseUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    const rows = db.prepare(`SELECT i.*, t.codex_thread_id AS bound_codex_thread_id FROM codex_thread_initializations i
-      JOIN chat_threads t ON t.id=i.thread_id
-      WHERE i.device_id=? AND i.completed_at IS NULL AND (i.claimed_until IS NULL OR i.claimed_until<?)
-      ORDER BY i.requested_at ASC LIMIT 20`).all(device.id, nowIso);
-    const initializations = [];
-    for (const row of rows) {
-      const claimToken = uid('cla');
-      const claimed = db.prepare('UPDATE codex_thread_initializations SET claim_token=?,claimed_until=? WHERE id=? AND completed_at IS NULL AND (claimed_until IS NULL OR claimed_until<?)')
-        .run(claimToken, leaseUntil, row.id, nowIso);
-      if (!claimed.changes) continue;
-      initializations.push({ id: row.id, threadId: row.thread_id, codexThreadId: row.bound_codex_thread_id || null,
-        projectId: row.project_id, cwd: row.cwd, title: row.title, requestedAt: row.requested_at, claimToken });
-    }
-    return json(req, res, 200, { ok: true, initializations });
-  }
-
-  if (p.match(/^\/api\/agent\/codex\/init\/[^/]+\/complete$/) && method === 'POST') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    const requestId = decodeURIComponent(p.split('/')[5]);
-    if (!/^cti_[a-f0-9]{24}$/.test(requestId)) return error(req, res, 400, 'INVALID_REQUEST', '会话初始化请求无效');
-    const body = await readJson(req, 8 * 1024);
-    const claimToken = typeof body.claimToken === 'string' && /^cla_[a-f0-9]{24}$/.test(body.claimToken) ? body.claimToken : null;
-    if (!claimToken) return error(req, res, 400, 'INVALID_CLAIM', '会话初始化凭据无效');
-    const errorCode = body.errorCode == null ? null : codexText(body.errorCode, 80) || 'INIT_FAILED';
-    const result = db.prepare('UPDATE codex_thread_initializations SET completed_at=?,error_code=?,claim_token=NULL,claimed_until=NULL WHERE id=? AND device_id=? AND claim_token=? AND completed_at IS NULL')
-      .run(now(), errorCode, requestId, device.id, claimToken);
-    if (!result.changes) return error(req, res, 404, 'NOT_FOUND', '会话初始化请求不存在或已完成');
-    return json(req, res, 200, { ok: true });
-  }
-
-  if (p === '/api/agent/codex/actions/pending' && method === 'GET') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    if (!rateLimit(`agent-codex-actions:${device.id}`, 120, 60 * 1000)) return error(req, res, 429, 'RATE_LIMITED', '请求过于频繁');
-    const nowIso = now();
-    const leaseUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    const rows = db.prepare('SELECT * FROM codex_thread_actions WHERE device_id=? AND completed_at IS NULL AND (claimed_until IS NULL OR claimed_until<?) ORDER BY created_at ASC LIMIT 20').all(device.id, nowIso);
-    const actions = [];
-    for (const row of rows) {
-      const current = db.prepare('SELECT codex_thread_id FROM chat_threads WHERE id=? AND device_id=?').get(row.thread_id, device.id);
-      const targetCodexThreadId = current?.codex_thread_id || row.codex_thread_id;
-      if (targetCodexThreadId !== row.codex_thread_id)
-        db.prepare('UPDATE codex_thread_actions SET codex_thread_id=? WHERE id=? AND completed_at IS NULL').run(targetCodexThreadId, row.id);
-      const claimToken = uid('cla');
-      const claimed = db.prepare('UPDATE codex_thread_actions SET claim_token=?,claimed_until=? WHERE id=? AND completed_at IS NULL AND (claimed_until IS NULL OR claimed_until<?)')
-        .run(claimToken, leaseUntil, row.id, nowIso);
-      if (!claimed.changes) continue;
-      actions.push({ id: row.id, threadId: row.thread_id, codexThreadId: targetCodexThreadId, action: row.action, createdAt: row.created_at, claimToken });
-    }
-    return json(req, res, 200, { ok: true, actions });
-  }
-
-  if (p.match(/^\/api\/agent\/codex\/actions\/[^/]+\/complete$/) && method === 'POST') {
-    const device = requireDeviceBearer(req, res); if (!device) return;
-    const actionId = decodeURIComponent(p.split('/')[5]);
-    if (!/^cta_[a-f0-9]{24}$/.test(actionId)) return error(req, res, 400, 'INVALID_ACTION', '会话操作无效');
-    const body = await readJson(req, 8 * 1024);
-    const claimToken = typeof body.claimToken === 'string' && /^cla_[a-f0-9]{24}$/.test(body.claimToken) ? body.claimToken : null;
-    if (!claimToken) return error(req, res, 400, 'INVALID_CLAIM', '会话操作凭据无效');
-    const errorCode = body.errorCode == null ? null : codexText(body.errorCode, 80) || 'ACTION_FAILED';
-    const result = db.prepare('UPDATE codex_thread_actions SET completed_at=?,error_code=?,claim_token=NULL,claimed_until=NULL WHERE id=? AND device_id=? AND claim_token=? AND completed_at IS NULL').run(now(), errorCode, actionId, device.id, claimToken);
-    if (!result.changes) return error(req, res, 404, 'NOT_FOUND', '会话操作不存在或已完成');
-    return json(req, res, 200, { ok: true });
-  }
-
   if (p === '/api/agent/heartbeat' && method === 'POST') {
     const candidate = requireDeviceBearer(req, res); if (!candidate) return;
     const body = await readJson(req); const num = (v, max) => Number.isFinite(Number(v)) ? Math.max(0, Math.min(max, Math.round(Number(v)))) : null;
@@ -2069,11 +1361,12 @@ async function route(req, res) {
     const body = await readJson(req); const status = body.status == null ? target.status : String(body.status); const role = body.role == null ? target.role : String(body.role);
     if (!['active','disabled'].includes(status) || !['admin','user'].includes(role)) return error(req, res, 400, 'INVALID_INPUT', '状态或角色无效');
     if (id === auth.user.id && (status !== 'active' || role !== 'admin')) return error(req, res, 400, 'SELF_LOCKOUT', '不能禁用自己或移除自己的管理员权限');
-    db.prepare('UPDATE users SET status=?,role=?,updated_at=? WHERE id=?').run(status, role, now(), id);
     if (status === 'disabled') {
-      db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-      await revokeRealtimeAccessForUser(id);
+      try { await revokeRealtimeAccessForUser(id); }
+      catch (error) { return error(req, res, error.status || 503, error.code || 'USER_REVOKE_FAILED', '暂时无法撤销该用户的远程会话，账号状态未修改，请稍后重试'); }
     }
+    db.prepare('UPDATE users SET status=?,role=?,updated_at=? WHERE id=?').run(status, role, now(), id);
+    if (status === 'disabled') db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
     audit(auth, req, 'admin.user_updated', 'user', id, { status, role });
     return json(req, res, 200, { ok: true, user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)) });
   }
@@ -2081,8 +1374,9 @@ async function route(req, res) {
     const auth = requireAuth(req, res, true); if (!auth) return; const id = p.split('/')[3]; const target = db.prepare('SELECT * FROM users WHERE id=?').get(id);
     if (!target) return error(req, res, 404, 'NOT_FOUND', '用户不存在');
     let temporary; do { temporary = `Arch!${crypto.randomBytes(8).toString('hex')}A9`; } while (passwordProblem(temporary));
+    try { await revokeRealtimeAccessForUser(id); }
+    catch (error) { return error(req, res, error.status || 503, error.code || 'RESET_REVOKE_FAILED', '暂时无法撤销该用户的远程会话，密码未重置，请稍后重试'); }
     db.prepare('UPDATE users SET password_hash=?,force_password_change=1,updated_at=? WHERE id=?').run(hashPassword(temporary), now(), id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-    await revokeRealtimeAccessForUser(id);
     audit(auth, req, 'admin.password_reset', 'user', id);
     return json(req, res, 200, { ok: true, temporaryPassword: temporary, message: '临时密码只显示一次，用户登录后必须修改' });
   }
@@ -2166,9 +1460,8 @@ server.keepAliveTimeout = 65_000; server.headersTimeout = 70_000; server.request
 server.listen(PORT, HOST, () => console.log(`ARCH远程控制台 listening on http://${HOST}:${PORT}`));
 const remoteSweep = setInterval(() => {
   sweepExpiredSessions();
-  sweepCodexHistoryRequests();
   sweepRemoteSessions().catch((error) => console.error('remote.sweep_failed', error.code || ''));
 }, 60_000); remoteSweep.unref();
-setTimeout(() => { sweepExpiredSessions(); sweepCodexHistoryRequests(); sweepRemoteSessions().catch(() => {}); }, 5_000).unref();
+setTimeout(() => { sweepExpiredSessions(); sweepRemoteSessions().catch(() => {}); }, 5_000).unref();
 process.on('SIGTERM', () => server.close(() => { db.close(); process.exit(0); }));
 process.on('SIGINT', () => server.close(() => { db.close(); process.exit(0); }));

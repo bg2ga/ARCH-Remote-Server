@@ -1,6 +1,6 @@
 {
   "name": "arch-remote-console",
-  "version": "2.4.69",
+  "version": "2.4.81",
   "private": true,
   "description": "ARCH远程 account, device, pairing and security console",
   "main": "server.js",

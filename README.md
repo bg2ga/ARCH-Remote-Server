@@ -1,10 +1,10 @@
 # ARCH Remote Server
 
-ARCH远程服务器端公开源码，对应版本 `2.4.69`。
+ARCH远程服务器端公开源码，对应版本 `2.4.81`。
 
 服务器端由以下部分组成：
 
-- ARCH 控制台：账号、设备、配对、权限和 AI 对话编排
+- ARCH 控制台：账号、设备、配对、权限和纯远程会话编排
 - MeshCentral：远程桌面内核
 - USB/IP Relay：USB 共享中继
 - LiveKit：音视频媒体服务

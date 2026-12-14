@@ -119,8 +119,14 @@ async function createTemporaryUser(email, password, groupId, options = {}) {
 
 async function removeTemporaryUser(userId) {
   if (!isSessionUserId(userId)) return false;
-  await runMesh(['RemoveUser', '--userid', userId]);
-  return true;
+  try {
+    await runMesh(['RemoveUser', '--userid', userId]);
+    return true;
+  } catch (error) {
+    // Removing a user that no longer exists is the desired end state and safe to retry.
+    if (/does not exist|not found|unknown user/i.test(String(error?.message || ''))) return true;
+    throw error;
+  }
 }
 
 async function loginToMeshCentral(email, password, clientIp = null) {

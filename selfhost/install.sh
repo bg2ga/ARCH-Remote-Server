@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-VERSION="2.4.69"
+VERSION="2.4.81"
 BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="/srv/arch-remote"
 PANEL_DOMAIN=""
@@ -114,6 +114,7 @@ log "安装 Node/Python 依赖"
 (cd "$INSTALL_DIR/console" && npm ci --omit=dev --no-audit --no-fund)
 (cd "$INSTALL_DIR/meshcentral" && npm ci --omit=dev --no-audit --no-fund)
 cp "$BUNDLE_DIR/app/meshcentral/custom.js" "$INSTALL_DIR/meshcentral/node_modules/meshcentral/public/scripts/custom.js"
+cp "$BUNDLE_DIR/app/meshcentral/custom.css" "$INSTALL_DIR/meshcentral/node_modules/meshcentral/public/styles/custom.css"
 python3 -m venv "$INSTALL_DIR/usb-relay/venv"
 "$INSTALL_DIR/usb-relay/venv/bin/pip" install --no-cache-dir -r "$INSTALL_DIR/usb-relay/requirements.txt"
 chmod 0755 "$INSTALL_DIR/livekit/livekit-server"

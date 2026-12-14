@@ -13,6 +13,12 @@
   let pointer = null;
   let sendSeq = 1;
   let lastTapAt = 0;
+  let stopping = false;
+  let reconnectAttempts = 0;
+  let reconnectTimer = 0;
+  let liveUrl = '';
+  let liveToken = '';
+  let tokenExpiresAt = 0;
 
   function setStatus(text, isError = false) {
     status.textContent = text;
@@ -126,6 +132,8 @@
   $('close').addEventListener('click', stopSession);
 
   async function stopSession() {
+    stopping = true;
+    clearTimeout(reconnectTimer);
     try { await send('command', { action: 'stop' }); } catch {}
     try {
       if (sessionId && ticket) await post(`/api/android-remote/${encodeURIComponent(sessionId)}/viewer-close`, { ticket });
@@ -134,31 +142,86 @@
     document.body.innerHTML = '<main style="min-height:100vh;display:grid;place-items:center;background:#071018;color:#e7f7f4;font:600 18px system-ui,sans-serif">手机协助已安全结束，可以关闭此页面。</main>';
   }
 
+  async function refreshViewerToken() {
+    const refreshed = await post(`/api/android-remote/${encodeURIComponent(sessionId)}/viewer-refresh`, { ticket });
+    liveUrl = refreshed.url || liveUrl;
+    liveToken = refreshed.token || liveToken;
+    tokenExpiresAt = Date.parse(refreshed.tokenExpiresAt || '') || (Date.now() + 12 * 60 * 1000);
+    return refreshed;
+  }
+
+  function scheduleTokenRefresh() {
+    clearTimeout(reconnectTimer);
+    if (stopping) return;
+    const delay = Math.max(30_000, tokenExpiresAt - Date.now() - 90_000);
+    reconnectTimer = window.setTimeout(async () => {
+      reconnectTimer = 0;
+      if (stopping || !connected) return;
+      try { await refreshViewerToken(); scheduleTokenRefresh(); }
+      catch { scheduleReconnect(false); }
+    }, delay);
+  }
+
+  async function scheduleReconnect(immediate) {
+    if (stopping || reconnectTimer) return;
+    if (reconnectAttempts >= 8) {
+      showError('无法恢复协助', '网络连接持续中断，请检查网络后重新发起手机协助。');
+      setStatus('连接中断', true);
+      return;
+    }
+    const attempt = reconnectAttempts++;
+    const delay = immediate ? 300 : Math.min(12_000, 1200 * Math.pow(1.7, attempt));
+    setStatus(attempt === 0 ? '连接中断，正在自动恢复…' : '正在重新连接…', true);
+    reconnectTimer = window.setTimeout(async () => {
+      reconnectTimer = 0;
+      if (stopping) return;
+      try {
+        await refreshViewerToken();
+        await room.connect(liveUrl, liveToken);
+        connected = true;
+        reconnectAttempts = 0;
+        hideEmpty();
+        setStatus('已恢复安全连接');
+        scheduleTokenRefresh();
+      } catch (error) {
+        connected = false;
+        scheduleReconnect(false);
+      }
+    }, delay);
+  }
+
   async function connect() {
     if (!sessionId || ticket.length < 40) { showError('协助链接无效', '请返回设备页面重新发起手机协助。'); return; }
     try {
       setStatus('正在验证');
       const session = await post(`/api/android-remote/${encodeURIComponent(sessionId)}/viewer-token`, { ticket });
       $('device-name').textContent = '手机远程协助';
+      liveUrl = session.url || '';
+      liveToken = session.token || '';
+      tokenExpiresAt = Date.parse(session.tokenExpiresAt || '') || (Date.now() + 12 * 60 * 1000);
       const { Room, RoomEvent, Track } = window.LivekitClient;
       room = new Room({ adaptiveStream: true, dynacast: true });
       room.on(RoomEvent.TrackSubscribed, (track) => {
         if (track.kind === Track.Kind.Video) { track.attach(video); hideEmpty(); }
       });
       room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach(video));
+      room.on(RoomEvent.Reconnecting, () => setStatus('网络波动，正在保持连接…'));
+      room.on(RoomEvent.Reconnected, () => { connected = true; reconnectAttempts = 0; setStatus('已恢复安全连接'); });
       room.on(RoomEvent.Disconnected, () => {
         connected = false;
-        showError('协助已结束', '目标手机已停止共享，或网络连接已经断开。');
-        setStatus('已断开', true);
+        if (stopping) return;
+        scheduleReconnect(false);
       });
       room.on(RoomEvent.ConnectionQualityChanged, (quality) => {
-        const labels = { excellent: '连接优秀', good: '连接良好', poor: '网络较弱', lost: '连接中断' };
-        setStatus(labels[String(quality).toLowerCase()] || '已连接', String(quality).toLowerCase() === 'lost');
+        const labels = { excellent: '连接优秀', good: '连接良好', poor: '网络较弱', lost: '网络较弱' };
+        setStatus(labels[String(quality).toLowerCase()] || '已连接', false);
       });
       setStatus('正在建立画面');
-      await room.connect(session.url, session.token);
+      await room.connect(liveUrl, liveToken);
       connected = true;
+      reconnectAttempts = 0;
       setStatus('已安全连接');
+      scheduleTokenRefresh();
       if (room.remoteParticipants.size) hideEmpty();
     } catch (error) {
       showError('无法连接手机', error?.message || '请检查网络后重新发起协助。');
